@@ -1,12 +1,22 @@
 import SwiftUI
 import UniformTypeIdentifiers
+import UIKit
 
 private enum ScanMode {
     case folder(URL)
     case files([URL])
 }
 
+private enum ActiveAction {
+    case none
+    case scanningInbox
+    case scanningFolder
+    case scanningFiles
+}
+
 struct ContentView: View {
+    @StateObject private var wifiServer = WiFiUploadServer()
+
     @State private var source: ImportSource?
     @State private var securityURLs: [URL] = []
 
@@ -20,7 +30,7 @@ struct ContentView: View {
     @State private var showOrphans = false
 
     @State private var testFirstThreeOnly = false
-    @State private var isScanning = false
+    @State private var activeAction: ActiveAction = .none
     @State private var isImporting = false
     @State private var importTask: Task<Void, Never>?
 
@@ -31,10 +41,16 @@ struct ContentView: View {
     @State private var successCount = 0
     @State private var failures: [ImportFailure] = []
     @State private var statusMessage: String?
+    @State private var copiedTip = false
+
+    private var isScanning: Bool {
+        activeAction != .none
+    }
 
     var body: some View {
         NavigationStack {
             List {
+                wifiSection
                 sourceSection
                 scanResultSection
                 if isImporting || progressTotal > 0 || successCount > 0 || !failures.isEmpty {
@@ -58,46 +74,149 @@ struct ContentView: View {
                 handleFilesSelection(result)
             }
             .confirmationDialog(
-                "确认清空本机“文件共享”目录？",
+                "确认清空本机接收箱？",
                 isPresented: $showClearConfirm,
                 titleVisibility: .visible
             ) {
-                Button("删除目录内全部文件", role: .destructive) {
+                Button("删除接收箱内全部文件", role: .destructive) {
                     clearDocuments()
                 }
                 Button("取消", role: .cancel) {}
             } message: {
-                Text("仅删除本 App 文档目录中的临时副本，不会影响你电脑上的备份，也不会删除“文件”App 中其他目录或系统相册里的照片。")
+                Text("仅删除本 App 内的临时副本，不会影响电脑上的原备份，也不会删除系统相册里的照片。")
             }
+            .onChange(of: wifiServer.receivedCount) { _ in
+                if !isImporting && !isScanning {
+                    scanWiFiInbox(silentIfEmpty: true)
+                }
+            }
+            .onChange(of: wifiServer.isRunning) { _ in
+                updateIdleTimer()
+            }
+            .onChange(of: isImporting) { _ in
+                updateIdleTimer()
+            }
+            .onDisappear {
+                UIApplication.shared.isIdleTimerDisabled = false
+            }
+        }
+    }
+
+    private var wifiSection: some View {
+        Section {
+            Toggle(isOn: Binding(
+                get: { wifiServer.isRunning },
+                set: { enabled in
+                    if enabled {
+                        wifiServer.start()
+                    } else {
+                        wifiServer.stop()
+                    }
+                }
+            )) {
+                Label("开启 Wi-Fi 无线接收（推荐）", systemImage: "wifi")
+            }
+            .disabled(isImporting)
+
+            if let urlText = wifiServer.serverURLString {
+                HStack {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("在电脑浏览器打开这个地址：")
+                            .font(.caption)
+                            .foregroundColor(.secondary)
+                        Text(urlText)
+                            .font(.headline.monospaced())
+                            .foregroundColor(.accentColor)
+                            .textSelection(.enabled)
+                    }
+                    Spacer()
+                    Button(copiedTip ? "已复制" : "复制") {
+                        UIPasteboard.general.string = urlText
+                        copiedTip = true
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
+                            copiedTip = false
+                        }
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                }
+
+                if wifiServer.receivedCount > 0 {
+                    Text("本次已接收 \(wifiServer.receivedCount) 个文件，最新：\(wifiServer.lastUploadedName)")
+                        .font(.caption)
+                        .foregroundColor(.green)
+                } else {
+                    Text("等待电脑上传…（传输期间请保持本页面亮屏）")
+                        .font(.caption)
+                        .foregroundColor(.secondary)
+                }
+            }
+
+            if let err = wifiServer.errorMessage {
+                Text(err)
+                    .font(.caption)
+                    .foregroundColor(.red)
+            }
+        } header: {
+            Text("方式 A：同一 Wi-Fi 浏览器直传")
+        } footer: {
+            Text("手机和 Windows 连同一个 Wi-Fi，开启开关后在电脑 Chrome/Edge 打开上面的网址，直接选整个文件夹上传（不用插线，也不用配 Windows 共享密码）。")
         }
     }
 
     private var sourceSection: some View {
         Section {
             Button {
-                scanDocumentsFolder()
+                scanWiFiInbox(silentIfEmpty: false)
             } label: {
-                Label("扫描本机“文件共享”目录（推荐有线）", systemImage: "externaldrive.connected.to.line.below")
+                HStack {
+                    Label("扫描本机已接收文件", systemImage: "tray.and.arrow.down")
+                    Spacer()
+                    if activeAction == .scanningInbox {
+                        ProgressView()
+                    }
+                }
+                .contentShape(Rectangle())
             }
-            .disabled(isImporting || isScanning)
+            .buttonStyle(.plain)
+            .foregroundColor(.accentColor)
+            .disabled(isImporting)
 
             Button {
                 showFolderPicker = true
             } label: {
-                Label("从“文件”App 选择文件夹", systemImage: "folder")
+                HStack {
+                    Label("选择共享或本地文件夹（支持 SMB）", systemImage: "folder")
+                    Spacer()
+                    if activeAction == .scanningFolder {
+                        ProgressView()
+                    }
+                }
+                .contentShape(Rectangle())
             }
-            .disabled(isImporting || isScanning)
+            .buttonStyle(.plain)
+            .foregroundColor(.accentColor)
+            .disabled(isImporting)
 
             Button {
                 showFilePicker = true
             } label: {
-                Label("从“文件”App 多选文件", systemImage: "photo.on.rectangle.angled")
+                HStack {
+                    Label("从“文件”App 多选文件", systemImage: "photo.on.rectangle.angled")
+                    Spacer()
+                    if activeAction == .scanningFiles {
+                        ProgressView()
+                    }
+                }
+                .contentShape(Rectangle())
             }
-            .disabled(isImporting || isScanning)
+            .buttonStyle(.plain)
+            .foregroundColor(.accentColor)
+            .disabled(isImporting)
         } header: {
-            Text("第一步：选择配对文件来源")
+            Text("第一步：选择或扫描配对文件")
         } footer: {
-            Text("Windows 有线传输：连接数据线 → 打开“Apple 设备”或 iTunes → 文件共享 → 实况导入助手 → 将包含同名图片（HEIC/JPG）与 MOV 的文件夹直接拖入，再点上方扫描。")
+            Text("方式 B（SMB 共享文件夹）：先打开系统“文件”App → 右上角“…”→ 连接服务器 → 输入 smb://电脑IP 登录共享目录，再点上方第二个选项选中该文件夹。")
         }
     }
 
@@ -151,7 +270,7 @@ struct ContentView: View {
                     }
                 }
             } else {
-                Text("尚未扫描文件。请先通过上方按钮选择来源。")
+                Text("尚未扫描文件。请先用 Wi-Fi 接收文件，或从“文件”App 选择文件夹/文件。")
                     .foregroundColor(.secondary)
             }
 
@@ -203,21 +322,25 @@ struct ContentView: View {
             Button(role: .destructive) {
                 showClearConfirm = true
             } label: {
-                Label("清空本机“文件共享”目录", systemImage: "trash")
+                Label("清空本机接收箱", systemImage: "trash")
             }
             .disabled(isImporting || isScanning)
         } header: {
             Text("存储空间清理")
         } footer: {
-            Text("导入完成后，请先到系统“照片 → 实况照片”里长按确认动态画面和声音正常，再清理这里的临时副本或电脑备份。")
+            Text("导入完成后，请先到系统“照片 → 实况照片”长按确认动态画面和声音正常，再点清空释放临时空间。")
         }
     }
 
-    private func scanDocumentsFolder() {
+    private func updateIdleTimer() {
+        UIApplication.shared.isIdleTimerDisabled = wifiServer.isRunning || isImporting
+    }
+
+    private func scanWiFiInbox(silentIfEmpty: Bool) {
         let docsURL = LivePhotoEngine.documentsDirectory
-        source = .documents
+        source = .wifiInbox
         securityURLs = []
-        runScan(mode: .folder(docsURL))
+        runScan(mode: .folder(docsURL), action: .scanningInbox, silentIfEmpty: silentIfEmpty)
     }
 
     private func handleFolderSelection(_ result: Result<[URL], Error>) {
@@ -226,7 +349,7 @@ struct ContentView: View {
             guard let folderURL = urls.first else { return }
             source = .externalFolder
             securityURLs = [folderURL]
-            runScan(mode: .folder(folderURL))
+            runScan(mode: .folder(folderURL), action: .scanningFolder, silentIfEmpty: false)
         case .failure(let error):
             statusMessage = "选择文件夹失败：\(error.localizedDescription)"
         }
@@ -238,14 +361,15 @@ struct ContentView: View {
             guard !urls.isEmpty else { return }
             source = .selectedFiles
             securityURLs = urls
-            runScan(mode: .files(urls))
+            runScan(mode: .files(urls), action: .scanningFiles, silentIfEmpty: false)
         case .failure(let error):
             statusMessage = "选择文件失败：\(error.localizedDescription)"
         }
     }
 
-    private func runScan(mode: ScanMode) {
-        isScanning = true
+    private func runScan(mode: ScanMode, action: ActiveAction, silentIfEmpty: Bool) {
+        guard !isScanning && !isImporting else { return }
+        activeAction = action
         statusMessage = nil
         successCount = 0
         failures = []
@@ -277,10 +401,12 @@ struct ContentView: View {
             pairs = scanResult.pairs
             orphanPhotos = scanResult.orphanPhotos
             orphanVideos = scanResult.orphanVideos
-            isScanning = false
+            activeAction = .none
 
             if pairs.isEmpty {
-                statusMessage = "未找到同名配对的图片 + MOV 视频，请检查文件名是否一致。"
+                if !silentIfEmpty {
+                    statusMessage = "未找到同名配对的图片 + MOV 视频（接收箱可能为空，或文件名未配对）。"
+                }
             } else {
                 statusMessage = "扫描完成，共找到 \(pairs.count) 组可合成实况的照片。"
             }
@@ -347,12 +473,14 @@ struct ContentView: View {
     private func clearDocuments() {
         do {
             let removed = try LivePhotoEngine.clearDocumentsDirectory()
-            if source == .documents {
+            if source == .wifiInbox {
                 pairs = []
                 orphanPhotos = []
                 orphanVideos = []
             }
-            statusMessage = "已清理本机“文件共享”目录，共删除 \(removed) 个项目。"
+            wifiServer.receivedCount = 0
+            wifiServer.lastUploadedName = ""
+            statusMessage = "已清空接收箱，共删除 \(removed) 个项目。"
         } catch {
             statusMessage = "清理失败：\(error.localizedDescription)"
         }

@@ -22,8 +22,8 @@ struct ImportFailure: Identifiable {
 }
 
 enum ImportSource: String {
-    case documents = "本机“文件共享”目录"
-    case externalFolder = "已选文件夹"
+    case wifiInbox = "Wi-Fi 无线接收箱"
+    case externalFolder = "“文件”App 文件夹（含 SMB）"
     case selectedFiles = "已选文件"
 }
 
@@ -36,7 +36,7 @@ enum LivePhotoEngine {
         "png": 4
     ]
     static let videoExtensions: Set<String> = ["mov"]
-    static let ignoredExtensions: Set<String> = ["aae", "db", "thm"]
+    static let ignoredExtensions: Set<String> = ["aae", "db", "thm", "uploading"]
 
     private struct PairKey: Hashable {
         let dirPath: String
@@ -45,6 +45,14 @@ enum LivePhotoEngine {
 
     static var documentsDirectory: URL {
         FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+    }
+
+    static var wifiInboxDirectory: URL {
+        let url = documentsDirectory.appendingPathComponent("WiFiInbox", isDirectory: true)
+        if !FileManager.default.fileExists(atPath: url.path) {
+            try? FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+        }
+        return url
     }
 
     static func beginSecurityAccess(for urls: [URL]) -> [URL] {
@@ -186,6 +194,25 @@ enum LivePhotoEngine {
         }
     }
 
+    private static func coordinatedCopy(from sourceURL: URL, to destinationURL: URL) throws {
+        var coordinationError: NSError?
+        var copyError: Error?
+        let coordinator = NSFileCoordinator(filePresenter: nil)
+        coordinator.coordinate(readingItemAt: sourceURL, options: [], error: &coordinationError) { readableURL in
+            do {
+                try FileManager.default.copyItem(at: readableURL, to: destinationURL)
+            } catch {
+                copyError = error
+            }
+        }
+        if let err = coordinationError {
+            throw err
+        }
+        if let err = copyError {
+            throw err
+        }
+    }
+
     static func saveLivePhoto(pair: LivePhotoPair) async throws {
         let fm = FileManager.default
         let tempDir = fm.temporaryDirectory
@@ -201,19 +228,19 @@ enum LivePhotoEngine {
             try? fm.removeItem(at: tempDir)
         }
 
-        try fm.copyItem(at: pair.photoURL, to: tempPhoto)
-        try fm.copyItem(at: pair.videoURL, to: tempVideo)
+        try coordinatedCopy(from: pair.photoURL, to: tempPhoto)
+        try coordinatedCopy(from: pair.videoURL, to: tempVideo)
 
         try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
             PHPhotoLibrary.shared().performChanges({
-                // 使用 fileURL + shouldMoveFile 避免 iOS 26.6+ 传入二进制 data 导致 EXIF 元数据丢失
+                // 使用 fileURL 避免 iOS 26.6+ 传入二进制 data 导致 EXIF 元数据丢失
                 let photoOptions = PHAssetResourceCreationOptions()
                 photoOptions.originalFilename = pair.photoURL.lastPathComponent
-                photoOptions.shouldMoveFile = true
+                photoOptions.shouldMoveFile = false
 
                 let videoOptions = PHAssetResourceCreationOptions()
                 videoOptions.originalFilename = pair.videoURL.lastPathComponent
-                videoOptions.shouldMoveFile = true
+                videoOptions.shouldMoveFile = false
 
                 let request = PHAssetCreationRequest.forAsset()
                 request.addResource(with: .photo, fileURL: tempPhoto, options: photoOptions)
