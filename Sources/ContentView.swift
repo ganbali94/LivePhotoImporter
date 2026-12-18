@@ -158,7 +158,7 @@ struct ContentView: View {
                     .foregroundColor(.red)
             }
         } header: {
-            Text("方式 A：同一 Wi-Fi 浏览器直传")
+            Text("同一 Wi-Fi 浏览器直传")
         } footer: {
             Text("手机和 Windows 连同一个 Wi-Fi，开启开关后在电脑 Chrome/Edge 打开上面的网址，直接选整个文件夹上传（不用插线，也不用配 Windows 共享密码）。")
         }
@@ -186,7 +186,7 @@ struct ContentView: View {
                 showFolderPicker = true
             } label: {
                 HStack {
-                    Label("选择共享或本地文件夹（支持 SMB）", systemImage: "folder")
+                    Label("SMB共享或本地文件夹", systemImage: "folder")
                     Spacer()
                     if activeAction == .scanningFolder {
                         ProgressView()
@@ -216,7 +216,7 @@ struct ContentView: View {
         } header: {
             Text("第一步：选择或扫描配对文件")
         } footer: {
-            Text("方式 B（SMB 共享文件夹）：先打开系统“文件”App → 右上角“…”→ 连接服务器 → 输入 smb://电脑IP 登录共享目录，再点上方第二个选项选中该文件夹。")
+            Text("SMB 共享使用方法：先打开系统“文件”App → 右上角“…”→ 连接服务器 → 输入 smb://电脑IP 登录共享目录，再点上方第二个选项选中该文件夹。")
         }
     }
 
