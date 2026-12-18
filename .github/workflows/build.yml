@@ -33,6 +33,15 @@ jobs:
             DEVELOPMENT_TEAM="" \
             build
 
+      - name: Verify Info.plist inside built app
+        run: |
+          PLIST="build/DerivedData/Build/Products/Release-iphoneos/LivePhotoImporter.app/Info.plist"
+          plutil -p "$PLIST"
+          /usr/libexec/PlistBuddy -c "Print :UILaunchScreen" "$PLIST"
+          /usr/libexec/PlistBuddy -c "Print :NSPhotoLibraryAddUsageDescription" "$PLIST"
+          /usr/libexec/PlistBuddy -c "Print :NSLocalNetworkUsageDescription" "$PLIST"
+          /usr/libexec/PlistBuddy -c "Print :UIFileSharingEnabled" "$PLIST"
+
       - name: Package unsigned IPA
         run: |
           mkdir -p build/Payload
