@@ -15,6 +15,17 @@ jobs:
       - name: Install XcodeGen
         run: brew list xcodegen >/dev/null 2>&1 || brew install xcodegen
 
+      - name: Prepare AppIcon asset catalog
+        run: |
+          if [ ! -f AppIcon.png ]; then
+            echo "Error: AppIcon.png not found in repository root."
+            exit 1
+          fi
+          mkdir -p Sources/Assets.xcassets/AppIcon.appiconset
+          printf '%s\n' '{"info":{"author":"xcode","version":1}}' > Sources/Assets.xcassets/Contents.json
+          printf '%s\n' '{"images":[{"filename":"AppIcon.png","idiom":"universal","platform":"ios","size":"1024x1024"}],"info":{"author":"xcode","version":1}}' > Sources/Assets.xcassets/AppIcon.appiconset/Contents.json
+          sips -s format png -z 1024 1024 AppIcon.png --out Sources/Assets.xcassets/AppIcon.appiconset/AppIcon.png
+
       - name: Generate Xcode project
         run: xcodegen generate
 
@@ -33,14 +44,17 @@ jobs:
             DEVELOPMENT_TEAM="" \
             build
 
-      - name: Verify Info.plist inside built app
+      - name: Verify Info.plist and AppIcon inside built app
         run: |
-          PLIST="build/DerivedData/Build/Products/Release-iphoneos/LivePhotoImporter.app/Info.plist"
+          APP="build/DerivedData/Build/Products/Release-iphoneos/LivePhotoImporter.app"
+          PLIST="$APP/Info.plist"
           plutil -p "$PLIST"
           /usr/libexec/PlistBuddy -c "Print :UILaunchScreen" "$PLIST"
           /usr/libexec/PlistBuddy -c "Print :NSPhotoLibraryAddUsageDescription" "$PLIST"
           /usr/libexec/PlistBuddy -c "Print :NSLocalNetworkUsageDescription" "$PLIST"
           /usr/libexec/PlistBuddy -c "Print :UIFileSharingEnabled" "$PLIST"
+          /usr/libexec/PlistBuddy -c "Print :CFBundleIcons" "$PLIST"
+          ls -la "$APP/Assets.car"
 
       - name: Package unsigned IPA
         run: |
