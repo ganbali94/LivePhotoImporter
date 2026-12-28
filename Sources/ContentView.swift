@@ -1,4 +1,6 @@
 import SwiftUI
+import Photos
+import PhotosUI
 import UniformTypeIdentifiers
 import UIKit
 
@@ -17,6 +19,7 @@ private enum ActiveAction {
 struct ContentView: View {
     @StateObject private var wifiServer = WiFiUploadServer()
 
+    // MARK: - 导入状态（电脑 -> 手机）
     @State private var source: ImportSource?
     @State private var securityURLs: [URL] = []
 
@@ -26,7 +29,7 @@ struct ContentView: View {
 
     @State private var showFolderPicker = false
     @State private var showFilePicker = false
-    @State private var showClearConfirm = false
+    @State private var showPairedList = false
     @State private var showOrphans = false
 
     @State private var testFirstThreeOnly = false
@@ -41,6 +44,26 @@ struct ContentView: View {
     @State private var successCount = 0
     @State private var failures: [ImportFailure] = []
     @State private var statusMessage: String?
+
+    // MARK: - 导出状态（手机 -> 电脑）
+    @State private var showPhotoPicker = false
+    @State private var showExportFilePicker = false
+    @State private var showOutboxList = false
+
+    @State private var isPreparingExport = false
+    @State private var exportProgressCurrent = 0
+    @State private var exportProgressTotal = 0
+    @State private var exportCurrentName = ""
+    @State private var exportStatusMessage: String?
+    @State private var exportFailures: [ImportFailure] = []
+
+    @State private var outboxFiles: [OutboxFileItem] = []
+    @State private var outboxTotalBytes: Int64 = 0
+    @State private var outboxLivePairCount = 0
+
+    // MARK: - 清理与通用状态
+    @State private var showClearInboxConfirm = false
+    @State private var showClearOutboxConfirm = false
     @State private var copiedTip = false
 
     private var isScanning: Bool {
@@ -51,11 +74,12 @@ struct ContentView: View {
         NavigationStack {
             List {
                 wifiSection
-                sourceSection
-                scanResultSection
+                importSourceSection
+                importResultSection
                 if isImporting || progressTotal > 0 || successCount > 0 || !failures.isEmpty {
-                    resultSection
+                    importProgressSection
                 }
+                exportSection
                 maintenanceSection
             }
             .navigationTitle("实况导入助手")
@@ -73,17 +97,37 @@ struct ContentView: View {
             ) { result in
                 handleFilesSelection(result)
             }
+            .sheet(isPresented: $showPhotoPicker) {
+                PhotoLibraryPicker(isPresented: $showPhotoPicker) { localIdentifiers in
+                    handlePickedPhotoIdentifiers(localIdentifiers)
+                }
+            }
             .confirmationDialog(
                 "确认清空本机接收箱？",
-                isPresented: $showClearConfirm,
+                isPresented: $showClearInboxConfirm,
                 titleVisibility: .visible
             ) {
                 Button("删除接收箱内全部文件", role: .destructive) {
-                    clearDocuments()
+                    clearInbox()
                 }
                 Button("取消", role: .cancel) {}
             } message: {
-                Text("仅删除本 App 内的临时副本，不会影响电脑上的原备份，也不会删除系统相册里的照片。")
+                Text("仅删除电脑上传到本 App 的临时文件，不影响待导出区、系统相册或电脑备份。")
+            }
+            .confirmationDialog(
+                "确认清空待导出区？",
+                isPresented: $showClearOutboxConfirm,
+                titleVisibility: .visible
+            ) {
+                Button("删除待导出区全部副本", role: .destructive) {
+                    clearOutbox()
+                }
+                Button("取消", role: .cancel) {}
+            } message: {
+                Text("仅删除为 Wi-Fi 下载准备的临时副本，不会删除系统“照片”或“文件”App 中的原文件。")
+            }
+            .onAppear {
+                refreshOutboxState()
             }
             .onChange(of: wifiServer.receivedCount) { _ in
                 if !isImporting && !isScanning {
@@ -96,11 +140,24 @@ struct ContentView: View {
             .onChange(of: isImporting) { _ in
                 updateIdleTimer()
             }
+            .onChange(of: isPreparingExport) { _ in
+                updateIdleTimer()
+            }
             .onDisappear {
                 UIApplication.shared.isIdleTimerDisabled = false
             }
         }
+        // 第三个 fileImporter 挂载在独立外层容器，避免与 List 内前两个产生 SwiftUI 修饰符冲突
+        .fileImporter(
+            isPresented: $showExportFilePicker,
+            allowedContentTypes: [.item],
+            allowsMultipleSelection: true
+        ) { result in
+            handleExportFileSelection(result)
+        }
     }
+
+    // MARK: - 顶部：Wi-Fi 双向无线服务
 
     private var wifiSection: some View {
         Section {
@@ -114,7 +171,7 @@ struct ContentView: View {
                     }
                 }
             )) {
-                Label("开启 Wi-Fi 无线接收（推荐）", systemImage: "wifi")
+                Label("开启 Wi-Fi 无线服务（收发共用）", systemImage: "wifi")
             }
             .disabled(isImporting)
 
@@ -142,11 +199,19 @@ struct ContentView: View {
                 }
 
                 if wifiServer.receivedCount > 0 {
-                    Text("本次已接收 \(wifiServer.receivedCount) 个文件，最新：\(wifiServer.lastUploadedName)")
+                    Text("已接收电脑上传：\(wifiServer.receivedCount) 个文件（最新：\(wifiServer.lastUploadedName)）")
                         .font(.caption)
                         .foregroundColor(.green)
-                } else {
-                    Text("等待电脑上传…（传输期间请保持本页面亮屏）")
+                }
+
+                if !wifiServer.lastDownloadEvent.isEmpty {
+                    Text(wifiServer.lastDownloadEvent)
+                        .font(.caption)
+                        .foregroundColor(.blue)
+                }
+
+                if wifiServer.receivedCount == 0 && wifiServer.lastDownloadEvent.isEmpty {
+                    Text("服务运行中（传输期间请保持本页面亮屏）")
                         .font(.caption)
                         .foregroundColor(.secondary)
                 }
@@ -158,13 +223,15 @@ struct ContentView: View {
                     .foregroundColor(.red)
             }
         } header: {
-            Text("同一 Wi-Fi 浏览器直传")
+            Text("Wi-Fi 无线传输（电脑 ↔ 手机）")
         } footer: {
-            Text("手机和 Windows 连同一个 Wi-Fi，开启开关后在电脑 Chrome/Edge 打开上面的网址，直接选整个文件夹上传（不用插线，也不用配 Windows 共享密码）。")
+            Text("手机和 Windows 连同一个 Wi-Fi，开启开关后在电脑 Chrome/Edge 打开上方网址，即可上传文件到手机，或一键下载下方准备好的手机导出文件。")
         }
     }
 
-    private var sourceSection: some View {
+    // MARK: - 电脑 -> 手机：导入合成实况
+
+    private var importSourceSection: some View {
         Section {
             Button {
                 scanWiFiInbox(silentIfEmpty: false)
@@ -186,7 +253,7 @@ struct ContentView: View {
                 showFolderPicker = true
             } label: {
                 HStack {
-                    Label("SMB共享或本地文件夹", systemImage: "folder")
+                    Label("选择共享或本地文件夹（支持 SMB）", systemImage: "folder")
                     Spacer()
                     if activeAction == .scanningFolder {
                         ProgressView()
@@ -214,13 +281,13 @@ struct ContentView: View {
             .foregroundColor(.accentColor)
             .disabled(isImporting)
         } header: {
-            Text("第一步：选择或扫描配对文件")
+            Text("电脑 → 手机：选择或扫描配对文件")
         } footer: {
-            Text("SMB 共享使用方法：先打开系统“文件”App → 右上角“…”→ 连接服务器 → 输入 smb://电脑IP 登录共享目录，再点上方第二个选项选中该文件夹。")
+            Text("SMB 共享文件夹说明：先打开系统“文件”App → 右上角“…”→ 连接服务器 → 输入 smb://电脑IP 登录共享目录，再点上方第二个选项选中该文件夹。")
         }
     }
 
-    private var scanResultSection: some View {
+    private var importResultSection: some View {
         Section {
             if isScanning {
                 HStack(spacing: 10) {
@@ -253,6 +320,19 @@ struct ContentView: View {
                                 .font(.headline)
                         }
                     }
+
+                    DisclosureGroup("查看已配对实况（\(pairs.count) 组）", isExpanded: $showPairedList) {
+                        ForEach(pairs.prefix(200)) { pair in
+                            Label("\(pair.folderName)/\(pair.displayName)", systemImage: "livephoto")
+                                .font(.caption)
+                                .foregroundColor(.primary)
+                        }
+                        if pairs.count > 200 {
+                            Text("仅展示前 200 组，其余 \(pairs.count - 200) 组导入时会一并处理。")
+                                .font(.caption2)
+                                .foregroundColor(.secondary)
+                        }
+                    }
                 }
 
                 if !orphanPhotos.isEmpty || !orphanVideos.isEmpty {
@@ -280,7 +360,7 @@ struct ContentView: View {
                     .foregroundColor(.secondary)
             }
         } header: {
-            Text("第二步：核对配对并导入")
+            Text("核对配对并导入相册")
         } footer: {
             if source != nil && !pairs.isEmpty {
                 Text("按同一文件夹内“主文件名相同”配对（忽略大小写），不会跨文件夹误配；原文件不会被删除。")
@@ -288,7 +368,7 @@ struct ContentView: View {
         }
     }
 
-    private var resultSection: some View {
+    private var importProgressSection: some View {
         Section("导入进度与结果") {
             if isImporting {
                 VStack(alignment: .leading, spacing: 8) {
@@ -317,23 +397,153 @@ struct ContentView: View {
         }
     }
 
-    private var maintenanceSection: some View {
+    // MARK: - 手机 -> 电脑：无线导出到电脑
+
+    private var exportSection: some View {
         Section {
-            Button(role: .destructive) {
-                showClearConfirm = true
+            Button {
+                requestPhotosAndOpenPicker()
             } label: {
-                Label("清空本机接收箱", systemImage: "trash")
+                HStack {
+                    Label("从系统“照片”选择（保留实况原片双文件）", systemImage: "livephoto")
+                    Spacer()
+                }
+                .contentShape(Rectangle())
             }
-            .disabled(isImporting || isScanning)
+            .buttonStyle(.plain)
+            .foregroundColor(.accentColor)
+            .disabled(isPreparingExport || isImporting)
+
+            Button {
+                showExportFilePicker = true
+            } label: {
+                HStack {
+                    Label("从“文件”App 选择普通文件", systemImage: "doc.badge.plus")
+                    Spacer()
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .foregroundColor(.accentColor)
+            .disabled(isPreparingExport || isImporting)
+
+            if isPreparingExport {
+                VStack(alignment: .leading, spacing: 8) {
+                    ProgressView(
+                        value: Double(exportProgressCurrent),
+                        total: Double(max(exportProgressTotal, 1))
+                    )
+                    Text("正在准备导出 (\(exportProgressCurrent)/\(exportProgressTotal))：\(exportCurrentName)")
+                        .font(.caption)
+                        .foregroundColor(.secondary)
+                }
+            }
+
+            LabeledContent(
+                "待电脑下载",
+                value: outboxFiles.isEmpty
+                    ? "0 个文件"
+                    : "\(outboxFiles.count) 个（\(LivePhotoEngine.formatByteSize(outboxTotalBytes))）"
+            )
+
+            if outboxLivePairCount > 0 {
+                LabeledContent("其中实况原片配对", value: "\(outboxLivePairCount) 组")
+            }
+
+            if !outboxFiles.isEmpty {
+                DisclosureGroup("查看待导出文件（\(outboxFiles.count) 个）", isExpanded: $showOutboxList) {
+                    ForEach(outboxFiles.prefix(200)) { item in
+                        HStack {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(item.relativePath)
+                                    .font(.caption)
+                                    .lineLimit(1)
+                                Text(LivePhotoEngine.formatByteSize(item.sizeBytes))
+                                    .font(.caption2)
+                                    .foregroundColor(.secondary)
+                            }
+                            Spacer()
+                            Button(role: .destructive) {
+                                deleteSingleOutboxFile(item)
+                            } label: {
+                                Image(systemName: "minus.circle")
+                                    .foregroundColor(.red)
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                    if outboxFiles.count > 200 {
+                        Text("仅展示前 200 个，网页端可完整查看并一键打包下载全部。")
+                            .font(.caption2)
+                            .foregroundColor(.secondary)
+                    }
+                }
+            }
+
+            if let exportStatusMessage = exportStatusMessage {
+                Text(exportStatusMessage)
+                    .font(.caption)
+                    .foregroundColor(.secondary)
+            }
+
+            if !exportFailures.isEmpty {
+                ForEach(exportFailures) { failure in
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("导出准备失败：\(failure.name)")
+                            .font(.caption)
+                            .foregroundColor(.red)
+                        Text(failure.reason)
+                            .font(.caption2)
+                            .foregroundColor(.secondary)
+                    }
+                }
+            }
         } header: {
-            Text("存储空间清理")
+            Text("手机 → 电脑：无线导出到电脑")
         } footer: {
-            Text("导入完成后，请先到系统“照片 → 实况照片”长按确认动态画面和声音正常，再点清空释放临时空间。")
+            Text("实况照片会自动提取未修改的原图（HEIC/JPG）与同名原视频（MOV）放入待导出区；随后开启顶部 Wi-Fi 开关并在电脑浏览器打开该网址，切换到“导出到电脑”即可单文件下载或一键无压缩打包 ZIP 下载。")
         }
     }
 
+    // MARK: - 存储空间清理
+
+    private var maintenanceSection: some View {
+        Section {
+            Button(role: .destructive) {
+                showClearInboxConfirm = true
+            } label: {
+                Label("清空本机接收箱（电脑传来的文件）", systemImage: "trash")
+            }
+            .disabled(isImporting || isScanning)
+
+            Button(role: .destructive) {
+                showClearOutboxConfirm = true
+            } label: {
+                Label("清空待导出区（准备给电脑的文件）", systemImage: "trash.slash")
+            }
+            .disabled(isPreparingExport || outboxFiles.isEmpty)
+        } header: {
+            Text("存储空间清理")
+        } footer: {
+            Text("清理仅删除本 App 内的临时副本，不会影响系统“照片”或电脑上的原文件。下载/导入确认无误后再清理即可释放空间。")
+        }
+    }
+
+    // MARK: - 方法逻辑
+
     private func updateIdleTimer() {
-        UIApplication.shared.isIdleTimerDisabled = wifiServer.isRunning || isImporting
+        UIApplication.shared.isIdleTimerDisabled = wifiServer.isRunning || isImporting || isPreparingExport
+    }
+
+    private func refreshOutboxState() {
+        Task {
+            let summary = await Task.detached(priority: .userInitiated) {
+                LivePhotoEngine.listOutboxSummary()
+            }.value
+            outboxFiles = summary.files
+            outboxTotalBytes = summary.totalBytes
+            outboxLivePairCount = summary.livePhotoPairsCount
+        }
     }
 
     private func scanWiFiInbox(silentIfEmpty: Bool) {
@@ -384,6 +594,8 @@ struct ContentView: View {
             urlsForAccess = urls
         }
 
+        let excludeOutbox: Set<String> = (source == .wifiInbox) ? [LivePhotoEngine.outboxFolderName] : []
+
         Task {
             let scanResult = await Task.detached(priority: .userInitiated) {
                 let accessed = LivePhotoEngine.beginSecurityAccess(for: urlsForAccess)
@@ -391,7 +603,7 @@ struct ContentView: View {
 
                 switch mode {
                 case .folder(let root):
-                    let files = LivePhotoEngine.collectFiles(in: root)
+                    let files = LivePhotoEngine.collectFiles(in: root, excludingFolderNames: excludeOutbox)
                     return LivePhotoEngine.scan(files: files, baseDirectory: root)
                 case .files(let list):
                     return LivePhotoEngine.scan(files: list, baseDirectory: nil)
@@ -431,7 +643,7 @@ struct ContentView: View {
             let allowed = await LivePhotoEngine.requestAddOnlyPermission()
             guard allowed else {
                 isImporting = false
-                statusMessage = "未获得“添加照片”权限。请到系统设置 → 实况导入助手 → 照片 中允许“仅添加照片”。"
+                statusMessage = "未获得“添加照片”权限。请到系统设置 → 实况导入助手 → 照片 中允许“仅添加照片”或“完全访问”。"
                 return
             }
 
@@ -470,9 +682,104 @@ struct ContentView: View {
         }
     }
 
-    private func clearDocuments() {
+    // MARK: - 导出动作处理
+
+    private func requestPhotosAndOpenPicker() {
+        exportStatusMessage = nil
+        exportFailures = []
+        Task {
+            let status = await LivePhotoEngine.requestReadWritePermission()
+            switch status {
+            case .authorized, .limited:
+                showPhotoPicker = true
+            default:
+                exportStatusMessage = "未获得读取相册权限。请到系统设置 → 实况导入助手 → 照片 中开启“完全访问”（仅读取，不会删除原片）。"
+            }
+        }
+    }
+
+    private func handlePickedPhotoIdentifiers(_ localIdentifiers: [String]) {
+        guard !localIdentifiers.isEmpty else { return }
+        isPreparingExport = true
+        exportProgressCurrent = 0
+        exportProgressTotal = localIdentifiers.count
+        exportCurrentName = ""
+        exportStatusMessage = nil
+        exportFailures = []
+
+        Task {
+            let result = await Task.detached(priority: .userInitiated) {
+                await LivePhotoEngine.exportPhotoAssetsToOutbox(localIdentifiers: localIdentifiers) { cur, tot, name in
+                    Task { @MainActor in
+                        self.exportProgressCurrent = cur
+                        self.exportProgressTotal = tot
+                        self.exportCurrentName = name
+                    }
+                }
+            }.value
+
+            isPreparingExport = false
+            exportCurrentName = ""
+            exportFailures = result.failures
+
+            var msg = "已准备好 \(result.exportedFileCount) 个文件"
+            if result.livePhotoPairCount > 0 {
+                msg += "（含 \(result.livePhotoPairCount) 组实况原片双文件）"
+            }
+            msg += "。请开启顶部 Wi-Fi 开关并在电脑浏览器下载。"
+            if result.skippedByLimitedPermission > 0 {
+                msg += " 另有 \(result.skippedByLimitedPermission) 项因“照片”为受限访问未能读取，请到系统设置改为“完全访问”。"
+            }
+            exportStatusMessage = msg
+            refreshOutboxState()
+        }
+    }
+
+    private func handleExportFileSelection(_ result: Result<[URL], Error>) {
+        switch result {
+        case .success(let urls):
+            guard !urls.isEmpty else { return }
+            isPreparingExport = true
+            exportProgressCurrent = 0
+            exportProgressTotal = urls.count
+            exportCurrentName = ""
+            exportStatusMessage = nil
+            exportFailures = []
+
+            Task {
+                let batch = await Task.detached(priority: .userInitiated) {
+                    LivePhotoEngine.copyFilesToOutbox(urls: urls) { cur, tot, name in
+                        Task { @MainActor in
+                            self.exportProgressCurrent = cur
+                            self.exportProgressTotal = tot
+                            self.exportCurrentName = name
+                        }
+                    }
+                }.value
+
+                isPreparingExport = false
+                exportCurrentName = ""
+                exportFailures = batch.failures
+                exportStatusMessage = "已添加 \(batch.exportedFileCount) 个普通文件到待导出区，请在电脑浏览器下载。"
+                refreshOutboxState()
+            }
+        case .failure(let error):
+            exportStatusMessage = "选择普通文件失败：\(error.localizedDescription)"
+        }
+    }
+
+    private func deleteSingleOutboxFile(_ item: OutboxFileItem) {
         do {
-            let removed = try LivePhotoEngine.clearDocumentsDirectory()
+            try LivePhotoEngine.removeOutboxFile(item)
+            refreshOutboxState()
+        } catch {
+            exportStatusMessage = "删除失败：\(error.localizedDescription)"
+        }
+    }
+
+    private func clearInbox() {
+        do {
+            let removed = try LivePhotoEngine.clearInboxDirectory()
             if source == .wifiInbox {
                 pairs = []
                 orphanPhotos = []
@@ -480,9 +787,58 @@ struct ContentView: View {
             }
             wifiServer.receivedCount = 0
             wifiServer.lastUploadedName = ""
-            statusMessage = "已清空接收箱，共删除 \(removed) 个项目。"
+            statusMessage = "已清空本机接收箱，共删除 \(removed) 个项目。"
         } catch {
-            statusMessage = "清理失败：\(error.localizedDescription)"
+            statusMessage = "清理接收箱失败：\(error.localizedDescription)"
+        }
+    }
+
+    private func clearOutbox() {
+        do {
+            let removed = try LivePhotoEngine.clearOutboxDirectory()
+            exportStatusMessage = "已清空待导出区，共删除 \(removed) 个临时文件。"
+            exportFailures = []
+            refreshOutboxState()
+        } catch {
+            exportStatusMessage = "清理待导出区失败：\(error.localizedDescription)"
+        }
+    }
+}
+
+private struct PhotoLibraryPicker: UIViewControllerRepresentable {
+    @Binding var isPresented: Bool
+    let onSelectIdentifiers: ([String]) -> Void
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator(parent: self)
+    }
+
+    func makeUIViewController(context: Context) -> PHPickerViewController {
+        var config = PHPickerConfiguration(photoLibrary: .shared())
+        config.selectionLimit = 0
+        config.filter = .any(of: [.images, .livePhotos, .videos])
+        config.preferredAssetRepresentationMode = .current
+
+        let picker = PHPickerViewController(configuration: config)
+        picker.delegate = context.coordinator
+        return picker
+    }
+
+    func updateUIViewController(_ uiViewController: PHPickerViewController, context: Context) {}
+
+    final class Coordinator: NSObject, PHPickerViewControllerDelegate {
+        let parent: PhotoLibraryPicker
+
+        init(parent: PhotoLibraryPicker) {
+            self.parent = parent
+        }
+
+        func picker(_ picker: PHPickerViewController, didFinishPicking results: [PHPickerResult]) {
+            parent.isPresented = false
+            let ids = results.compactMap(\.assetIdentifier)
+            if !ids.isEmpty {
+                parent.onSelectIdentifiers(ids)
+            }
         }
     }
 }

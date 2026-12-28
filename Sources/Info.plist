@@ -28,8 +28,10 @@
 	<true/>
 	<key>NSPhotoLibraryAddUsageDescription</key>
 	<string>需要将配对的原图和视频重新合成为实况照片并保存到系统相册。</string>
+	<key>NSPhotoLibraryUsageDescription</key>
+	<string>用于读取你选中的系统照片与实况原片，以便通过局域网 Wi-Fi 无线导出备份到电脑（仅读取，不会修改或删除相册原片）。</string>
 	<key>NSLocalNetworkUsageDescription</key>
-	<string>用于在同一 Wi-Fi 局域网内接收电脑浏览器上传的配对图片和视频。</string>
+	<string>用于在同一 Wi-Fi 局域网内与电脑浏览器互传文件。</string>
 	<key>NSBonjourServices</key>
 	<array>
 		<string>_http._tcp</string>

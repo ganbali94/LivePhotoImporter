@@ -8,6 +8,7 @@ final class WiFiUploadServer: ObservableObject {
     @Published var serverURLString: String?
     @Published var receivedCount = 0
     @Published var lastUploadedName = ""
+    @Published var lastDownloadEvent = ""
     @Published var errorMessage: String?
 
     private let queue = DispatchQueue(label: "com.local.livephotoimporter.wifi-http")
@@ -115,10 +116,16 @@ final class WiFiUploadServer: ObservableObject {
             connection: connection,
             queue: queue,
             inboxDirectory: LivePhotoEngine.wifiInboxDirectory,
+            outboxDirectory: LivePhotoEngine.wifiOutboxDirectory,
             onFileSaved: { [weak self] displayName in
                 DispatchQueue.main.async {
                     self?.receivedCount += 1
                     self?.lastUploadedName = displayName
+                }
+            },
+            onDownloadActivity: { [weak self] message in
+                DispatchQueue.main.async {
+                    self?.lastDownloadEvent = message
                 }
             },
             onFinished: { [weak self] finishedHandler in
@@ -171,7 +178,9 @@ private final class HTTPConnectionHandler {
     private let connection: NWConnection
     private let queue: DispatchQueue
     private let inboxDirectory: URL
+    private let outboxDirectory: URL
     private let onFileSaved: (String) -> Void
+    private let onDownloadActivity: (String) -> Void
     private let onFinished: (HTTPConnectionHandler) -> Void
 
     private var headerBuffer = Data()
@@ -181,22 +190,28 @@ private final class HTTPConnectionHandler {
     private var tempFileURL: URL?
     private var destFileURL: URL?
     private var fileHandle: FileHandle?
+    private var readHandle: FileHandle?
     private var displayName = ""
     private var closed = false
 
     private static let maxHeaderBytes = 65536
+    private static let streamChunkSize = 65536
 
     init(
         connection: NWConnection,
         queue: DispatchQueue,
         inboxDirectory: URL,
+        outboxDirectory: URL,
         onFileSaved: @escaping (String) -> Void,
+        onDownloadActivity: @escaping (String) -> Void,
         onFinished: @escaping (HTTPConnectionHandler) -> Void
     ) {
         self.connection = connection
         self.queue = queue
         self.inboxDirectory = inboxDirectory
+        self.outboxDirectory = outboxDirectory
         self.onFileSaved = onFileSaved
+        self.onDownloadActivity = onDownloadActivity
         self.onFinished = onFinished
     }
 
@@ -299,6 +314,22 @@ private final class HTTPConnectionHandler {
             return
         }
 
+        if method == "GET" && path == "/api/outbox" {
+            handleOutboxList()
+            return
+        }
+
+        if method == "GET" && path == "/download" {
+            let relPath = components?.queryItems?.first(where: { $0.name == "path" })?.value ?? ""
+            handleSingleFileDownload(relativePath: relPath)
+            return
+        }
+
+        if method == "GET" && path == "/download-all.zip" {
+            handleZipDownloadAll()
+            return
+        }
+
         if method == "POST" && path == "/upload" {
             let queryItems = components?.queryItems ?? []
             let rawName = queryItems.first(where: { $0.name == "name" })?.value ?? ""
@@ -358,6 +389,235 @@ private final class HTTPConnectionHandler {
 
         sendResponse(status: "404 Not Found", contentType: "text/plain; charset=utf-8", body: Data("Not Found".utf8))
     }
+
+    // MARK: - 导出下载接口
+
+    private func handleOutboxList() {
+        let summary = LivePhotoEngine.listOutboxSummary()
+        let fileDicts: [[String: Any]] = summary.files.map { item in
+            [
+                "path": item.relativePath,
+                "name": item.fileName,
+                "size": item.sizeBytes
+            ]
+        }
+        let payload: [String: Any] = [
+            "files": fileDicts,
+            "totalBytes": summary.totalBytes,
+            "livePairs": summary.livePhotoPairsCount
+        ]
+        if let jsonData = try? JSONSerialization.data(withJSONObject: payload, options: []) {
+            sendResponse(status: "200 OK", contentType: "application/json; charset=utf-8", body: jsonData)
+        } else {
+            sendJSON(status: "500 Internal Server Error", json: "{\"error\":\"json error\"}")
+        }
+    }
+
+    private func handleSingleFileDownload(relativePath: String) {
+        guard let targetURL = Self.resolveSafeFileURL(base: outboxDirectory, relativePath: relativePath) else {
+            sendResponse(status: "400 Bad Request", contentType: "text/plain; charset=utf-8", body: Data("Invalid path".utf8))
+            return
+        }
+
+        let fm = FileManager.default
+        guard fm.fileExists(atPath: targetURL.path),
+              let attrs = try? fm.attributesOfItem(atPath: targetURL.path),
+              let sizeNum = (attrs[.size] as? NSNumber)?.uint64Value,
+              let handle = try? FileHandle(forReadingFrom: targetURL) else {
+            sendResponse(status: "404 Not Found", contentType: "text/plain; charset=utf-8", body: Data("File not found".utf8))
+            return
+        }
+
+        self.readHandle = handle
+        let fileName = targetURL.lastPathComponent
+        onDownloadActivity("电脑正在下载：\(fileName)")
+
+        let disposition = Self.contentDispositionAttachment(filename: fileName)
+        var header = "HTTP/1.1 200 OK\r\n"
+        header += "Content-Type: application/octet-stream\r\n"
+        header += "Content-Length: \(sizeNum)\r\n"
+        header += "Content-Disposition: \(disposition)\r\n"
+        header += "Connection: close\r\n"
+        header += "Cache-Control: no-store\r\n"
+        header += "\r\n"
+
+        connection.send(content: Data(header.utf8), completion: .contentProcessed { [weak self] error in
+            guard let self = self, !self.closed else { return }
+            if error != nil {
+                self.cleanupAndFinish(deleteTemp: true)
+                return
+            }
+            self.streamSingleFileNextChunk(fileName: fileName)
+        })
+    }
+
+    private func streamSingleFileNextChunk(fileName: String) {
+        guard !closed, let handle = readHandle else {
+            cleanupAndFinish(deleteTemp: true)
+            return
+        }
+
+        do {
+            if let chunk = try handle.read(upToCount: Self.streamChunkSize), !chunk.isEmpty {
+                connection.send(content: chunk, completion: .contentProcessed { [weak self] error in
+                    guard let self = self, !self.closed else { return }
+                    if error != nil {
+                        self.cleanupAndFinish(deleteTemp: true)
+                    } else {
+                        self.streamSingleFileNextChunk(fileName: fileName)
+                    }
+                })
+            } else {
+                onDownloadActivity("电脑已下载完成：\(fileName)")
+                cleanupAndFinish(deleteTemp: false)
+            }
+        } catch {
+            cleanupAndFinish(deleteTemp: true)
+        }
+    }
+
+    private func handleZipDownloadAll() {
+        let summary = LivePhotoEngine.listOutboxSummary()
+        guard !summary.files.isEmpty else {
+            sendResponse(status: "404 Not Found", contentType: "text/plain; charset=utf-8", body: Data("待导出列表为空".utf8))
+            return
+        }
+
+        let filesInput = summary.files.map { (relativePath: $0.relativePath, fileURL: $0.fileURL) }
+        onDownloadActivity("正在准备无压缩 ZIP（\(filesInput.count) 个文件）…")
+
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            do {
+                let plan = try PureZipArchivePlan.build(files: filesInput)
+                self?.queue.async {
+                    guard let self = self, !self.closed else { return }
+                    self.startStreamingZip(plan: plan)
+                }
+            } catch {
+                self?.queue.async {
+                    guard let self = self, !self.closed else { return }
+                    self.sendResponse(
+                        status: "500 Internal Server Error",
+                        contentType: "text/plain; charset=utf-8",
+                        body: Data("ZIP 构建失败：\(error.localizedDescription)".utf8)
+                    )
+                }
+            }
+        }
+    }
+
+    private func startStreamingZip(plan: PureZipArchivePlan) {
+        let formatter = DateFormatter()
+        formatter.dateFormat = "yyyyMMdd_HHmmss"
+        let zipFilename = "iPhoneExport_\(formatter.string(from: Date())).zip"
+
+        onDownloadActivity("电脑正在下载压缩包：\(zipFilename)")
+
+        var header = "HTTP/1.1 200 OK\r\n"
+        header += "Content-Type: application/zip\r\n"
+        header += "Content-Length: \(plan.totalByteLength)\r\n"
+        header += "Content-Disposition: attachment; filename=\"\(zipFilename)\"\r\n"
+        header += "Connection: close\r\n"
+        header += "Cache-Control: no-store\r\n"
+        header += "\r\n"
+
+        connection.send(content: Data(header.utf8), completion: .contentProcessed { [weak self] error in
+            guard let self = self, !self.closed else { return }
+            if error != nil {
+                self.cleanupAndFinish(deleteTemp: true)
+                return
+            }
+            self.streamZipEntry(plan: plan, index: 0, zipFilename: zipFilename)
+        })
+    }
+
+    private func streamZipEntry(plan: PureZipArchivePlan, index: Int, zipFilename: String) {
+        guard !closed else { return }
+        if index >= plan.entries.count {
+            connection.send(content: plan.trailerData, completion: .contentProcessed { [weak self] error in
+                guard let self = self, !self.closed else { return }
+                if error == nil {
+                    self.onDownloadActivity("压缩包下载完成：\(zipFilename)")
+                }
+                self.cleanupAndFinish(deleteTemp: false)
+            })
+            return
+        }
+
+        let entry = plan.entries[index]
+        connection.send(content: entry.localHeaderData, completion: .contentProcessed { [weak self] error in
+            guard let self = self, !self.closed else { return }
+            if error != nil {
+                self.cleanupAndFinish(deleteTemp: true)
+                return
+            }
+
+            if entry.fileSize == 0 {
+                self.streamZipEntry(plan: plan, index: index + 1, zipFilename: zipFilename)
+                return
+            }
+
+            do {
+                let handle = try FileHandle(forReadingFrom: entry.fileURL)
+                self.readHandle = handle
+                self.streamZipEntryFileData(
+                    plan: plan,
+                    index: index,
+                    remaining: entry.fileSize,
+                    zipFilename: zipFilename
+                )
+            } catch {
+                self.cleanupAndFinish(deleteTemp: true)
+            }
+        })
+    }
+
+    private func streamZipEntryFileData(plan: PureZipArchivePlan, index: Int, remaining: UInt64, zipFilename: String) {
+        guard !closed, let handle = readHandle else {
+            cleanupAndFinish(deleteTemp: true)
+            return
+        }
+
+        if remaining == 0 {
+            try? handle.close()
+            readHandle = nil
+            streamZipEntry(plan: plan, index: index + 1, zipFilename: zipFilename)
+            return
+        }
+
+        let toRead = Int(min(UInt64(Self.streamChunkSize), remaining))
+        do {
+            if let chunk = try handle.read(upToCount: toRead), !chunk.isEmpty {
+                let nextRemaining = remaining - UInt64(chunk.count)
+                connection.send(content: chunk, completion: .contentProcessed { [weak self] error in
+                    guard let self = self, !self.closed else { return }
+                    if error != nil {
+                        self.cleanupAndFinish(deleteTemp: true)
+                    } else {
+                        self.streamZipEntryFileData(
+                            plan: plan,
+                            index: index,
+                            remaining: nextRemaining,
+                            zipFilename: zipFilename
+                        )
+                    }
+                })
+            } else {
+                try? handle.close()
+                readHandle = nil
+                if remaining > 0 {
+                    // 文件大小在流式传输期间发生变化，中止连接避免损坏压缩包
+                    cleanupAndFinish(deleteTemp: true)
+                } else {
+                    streamZipEntry(plan: plan, index: index + 1, zipFilename: zipFilename)
+                }
+            }
+        } catch {
+            cleanupAndFinish(deleteTemp: true)
+        }
+    }
+
+    // MARK: - 上传写入逻辑
 
     private func writeBodyChunk(_ chunk: Data) {
         guard let handle = fileHandle else {
@@ -434,6 +694,8 @@ private final class HTTPConnectionHandler {
 
         try? fileHandle?.close()
         fileHandle = nil
+        try? readHandle?.close()
+        readHandle = nil
 
         if deleteTemp, let tempURL = tempFileURL {
             try? FileManager.default.removeItem(at: tempURL)
@@ -467,44 +729,139 @@ private final class HTTPConnectionHandler {
         return url
     }
 
+    private static func resolveSafeFileURL(base: URL, relativePath: String) -> URL? {
+        let parts = relativePath
+            .replacingOccurrences(of: "\\", with: "/")
+            .split(separator: "/")
+            .map { String($0).trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty && $0 != "." && $0 != ".." }
+
+        guard !parts.isEmpty else { return nil }
+        var candidate = base
+        for part in parts {
+            candidate = candidate.appendingPathComponent(part)
+        }
+        let baseStd = base.standardizedFileURL.path
+        let candStd = candidate.standardizedFileURL.path
+        let requiredPrefix = baseStd.hasSuffix("/") ? baseStd : baseStd + "/"
+        guard candStd.hasPrefix(requiredPrefix) else { return nil }
+        return candidate
+    }
+
+    private static func contentDispositionAttachment(filename: String) -> String {
+        let asciiFallback = filename.unicodeScalars.map { scalar -> String in
+            if scalar.isASCII && scalar.value >= 32 && scalar.value < 127 && scalar.value != 34 && scalar.value != 92 {
+                return String(scalar)
+            }
+            return "_"
+        }.joined()
+        let safeFallback = asciiFallback.isEmpty ? "download.bin" : asciiFallback
+
+        var allowed = CharacterSet.alphanumerics
+        allowed.insert(charactersIn: "-._~")
+        let encoded = filename.addingPercentEncoding(withAllowedCharacters: allowed) ?? safeFallback
+        return "attachment; filename=\"\(safeFallback)\"; filename*=UTF-8''\(encoded)"
+    }
+
     private static let uploadPageHTML = #"""
 <!doctype html>
 <html lang="zh-CN">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>实况导入助手 · Wi-Fi 上传</title>
+<title>实况导入助手 · Wi-Fi 双向传输</title>
 <style>
-  body{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,"Microsoft YaHei",sans-serif;background:#f4f6f9;margin:0;padding:28px 16px;color:#1f2937}
-  .card{max-width:600px;margin:0 auto;background:#fff;border-radius:16px;padding:24px;box-shadow:0 8px 28px rgba(0,0,0,.06)}
-  h1{font-size:21px;margin:0 0 8px}
-  p{font-size:14px;line-height:1.6;color:#4b5563;margin:0 0 18px}
-  .btns{display:flex;gap:12px;flex-wrap:wrap;margin-bottom:18px}
-  button{background:#0a84ff;color:#fff;border:0;border-radius:10px;padding:11px 16px;font-size:14px;font-weight:600;cursor:pointer}
-  button.secondary{background:#e5e7eb;color:#111827}
-  button:disabled{opacity:.5;cursor:not-allowed}
-  .status{background:#f9fafb;border:1px solid #e5e7eb;border-radius:10px;padding:14px;font-size:13px;line-height:1.7;min-height:48px}
+  *{box-sizing:border-box}
+  body{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,"Microsoft YaHei",sans-serif;background:#f3f5f8;margin:0;padding:24px 16px;color:#1f2937}
+  .wrap{max-width:720px;margin:0 auto}
+  .header{margin-bottom:16px}
+  h1{font-size:22px;margin:0 0 6px}
+  .sub{font-size:13px;color:#6b7280;margin:0}
+  .tabs{display:flex;gap:8px;margin-bottom:16px;background:#e5e7eb;padding:4px;border-radius:12px}
+  .tab{flex:1;border:0;background:transparent;padding:10px 12px;border-radius:9px;font-size:14px;font-weight:600;color:#4b5563;cursor:pointer;transition:.15s}
+  .tab.active{background:#fff;color:#0a84ff;box-shadow:0 2px 6px rgba(0,0,0,.08)}
+  .card{background:#fff;border-radius:16px;padding:22px;box-shadow:0 8px 26px rgba(0,0,0,.06)}
+  .panel{display:none}
+  .panel.active{display:block}
+  p.desc{font-size:14px;line-height:1.6;color:#4b5563;margin:0 0 16px}
+  .btns{display:flex;gap:10px;flex-wrap:wrap;margin-bottom:16px}
+  button.btn,a.btn{display:inline-flex;align-items:center;justify-content:center;gap:6px;background:#0a84ff;color:#fff;border:0;border-radius:10px;padding:10px 16px;font-size:14px;font-weight:600;cursor:pointer;text-decoration:none}
+  button.btn.secondary,a.btn.secondary{background:#e5e7eb;color:#111827}
+  button.btn:disabled,a.btn.disabled{opacity:.45;pointer-events:none;cursor:not-allowed}
+  .status{background:#f9fafb;border:1px solid #e5e7eb;border-radius:10px;padding:13px 14px;font-size:13px;line-height:1.65;min-height:46px}
   progress{width:100%;height:10px;margin-top:12px;display:none}
   .log{margin-top:12px;font-size:12px;color:#6b7280;max-height:220px;overflow-y:auto;white-space:pre-line}
   .ok{color:#059669;font-weight:600}
   .err{color:#dc2626}
+  .outbox-list{margin-top:14px;border:1px solid #e5e7eb;border-radius:10px;overflow:hidden;max-height:420px;overflow-y:auto}
+  .row{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:10px 14px;border-bottom:1px solid #f0f2f5;font-size:13px}
+  .row:last-child{border-bottom:0}
+  .row-name{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;flex:1;font-weight:500}
+  .row-size{color:#6b7280;font-size:12px;white-space:nowrap}
+  .dl-link{background:#eef6ff;color:#0a84ff;padding:5px 11px;border-radius:7px;font-size:12px;font-weight:600;text-decoration:none;white-space:nowrap}
+  .dl-link:hover{background:#dbeafe}
+  .empty{padding:26px 16px;text-align:center;color:#6b7280;font-size:13px}
 </style>
 </head>
 <body>
-<div class="card">
-  <h1>实况导入助手 · Wi-Fi 上传</h1>
-  <p>把 Windows 里备份好的实况照片（同名的 <b>.HEIC / .JPG</b> 和 <b>.MOV</b>）直接传到 iPhone，保持手机屏幕常亮并停留在 App 页面即可。</p>
-  <div class="btns">
-    <button id="btnFolder">选择整个文件夹</button>
-    <button id="btnFiles" class="secondary">选择多个文件</button>
+<div class="wrap">
+  <div class="header">
+    <h1>实况导入助手 · Wi-Fi 双向传输</h1>
+    <p class="sub">同一 Wi-Fi 局域网纯本地直传，传输期间请保持 iPhone 屏幕常亮并停留在 App 页面。</p>
   </div>
-  <input id="inputFolder" type="file" webkitdirectory multiple hidden>
-  <input id="inputFiles" type="file" multiple accept=".heic,.heif,.jpg,.jpeg,.png,.mov,image/*,video/quicktime" hidden>
-  <div class="status" id="status">等待选择文件…</div>
-  <progress id="bar" value="0" max="100"></progress>
-  <div class="log" id="log"></div>
+
+  <div class="tabs">
+    <button class="tab active" id="tabUpload">上传到手机（电脑 → 手机）</button>
+    <button class="tab" id="tabDownload">导出到电脑（手机 → 电脑）<span id="badgeCount"></span></button>
+  </div>
+
+  <div class="card">
+    <div class="panel active" id="panelUpload">
+      <p class="desc">将 Windows 里备份好的实况照片（同名的 <b>.HEIC / .JPG</b> 和 <b>.MOV</b>）上传到 iPhone，传完后在手机端一键合成为实况照片。</p>
+      <div class="btns">
+        <button class="btn" id="btnFolder">选择整个文件夹</button>
+        <button class="btn secondary" id="btnFiles">选择多个文件</button>
+      </div>
+      <input id="inputFolder" type="file" webkitdirectory multiple hidden>
+      <input id="inputFiles" type="file" multiple accept=".heic,.heif,.jpg,.jpeg,.png,.mov,image/*,video/quicktime" hidden>
+      <div class="status" id="status">等待选择文件…</div>
+      <progress id="bar" value="0" max="100"></progress>
+      <div class="log" id="log"></div>
+    </div>
+
+    <div class="panel" id="panelDownload">
+      <p class="desc">先在 iPhone 端的「手机 → 电脑」区域挑好实况原片或普通文件，然后在这里<b>一键无压缩打包下载 .zip</b>（不占手机额外空间，也不怕浏览器拦截），或点击单个文件下载。</p>
+      <div class="btns">
+        <a class="btn disabled" id="btnZipAll" href="/download-all.zip">一键打包下载全部 (.zip)</a>
+        <button class="btn secondary" id="btnRefreshOutbox">刷新待导出列表</button>
+      </div>
+      <div class="status" id="outboxSummary">正在读取手机待导出列表…</div>
+      <div class="outbox-list" id="outboxList">
+        <div class="empty">暂无待导出文件。请在 iPhone 端添加照片或文件后点击“刷新待导出列表”。</div>
+      </div>
+    </div>
+  </div>
 </div>
+
 <script>
+const tabUpload = document.getElementById('tabUpload');
+const tabDownload = document.getElementById('tabDownload');
+const panelUpload = document.getElementById('panelUpload');
+const panelDownload = document.getElementById('panelDownload');
+const badgeCount = document.getElementById('badgeCount');
+
+function switchTab(which) {
+  const isUp = which === 'upload';
+  tabUpload.classList.toggle('active', isUp);
+  tabDownload.classList.toggle('active', !isUp);
+  panelUpload.classList.toggle('active', isUp);
+  panelDownload.classList.toggle('active', !isUp);
+  if (!isUp) refreshOutbox(false);
+}
+tabUpload.onclick = () => switchTab('upload');
+tabDownload.onclick = () => switchTab('download');
+
+// --- 上传逻辑（电脑 -> 手机）---
 const allowed = new Set(['heic','heif','jpg','jpeg','png','mov']);
 const btnFolder = document.getElementById('btnFolder');
 const btnFiles = document.getElementById('btnFiles');
@@ -566,10 +923,75 @@ async function uploadList(allFiles) {
   }
 
   const extra = skipped > 0 ? `（已跳过 ${skipped} 个非图片/视频文件）` : '';
-  statusEl.innerHTML = `<span class="${fail ? 'err' : 'ok'}">上传结束：成功 ${ok} 个，失败 ${fail} 个</span>${extra}<br>请回到 iPhone 的“实况导入助手”点击扫描并导入相册。`;
+  statusEl.innerHTML = `<span class="${fail ? 'err' : 'ok'}">上传结束：成功 ${ok} 个，失败 ${fail} 个</span>${extra}<br>请回到 iPhone 的“实况导入助手”核对配对并导入相册。`;
   btnFolder.disabled = false;
   btnFiles.disabled = false;
 }
+
+// --- 导出下载逻辑（手机 -> 电脑）---
+const btnZipAll = document.getElementById('btnZipAll');
+const btnRefreshOutbox = document.getElementById('btnRefreshOutbox');
+const outboxSummary = document.getElementById('outboxSummary');
+const outboxList = document.getElementById('outboxList');
+
+btnRefreshOutbox.onclick = () => refreshOutbox(false);
+
+function formatSize(bytes) {
+  if (bytes < 1024) return bytes + ' B';
+  if (bytes < 1024 * 1024) return (bytes / 1024).toFixed(1) + ' KB';
+  if (bytes < 1024 * 1024 * 1024) return (bytes / (1024 * 1024)).toFixed(2) + ' MB';
+  return (bytes / (1024 * 1024 * 1024)).toFixed(2) + ' GB';
+}
+
+function escapeHTML(str) {
+  return String(str)
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
+}
+
+async function refreshOutbox(autoFocusIfReady) {
+  outboxSummary.textContent = '正在读取手机待导出列表…';
+  try {
+    const res = await fetch('/api/outbox', { cache: 'no-store' });
+    if (!res.ok) throw new Error('HTTP ' + res.status);
+    const data = await res.json();
+    const files = data.files || [];
+    const totalBytes = data.totalBytes || 0;
+    const livePairs = data.livePairs || 0;
+
+    badgeCount.textContent = files.length > 0 ? ` (${files.length})` : '';
+
+    if (files.length === 0) {
+      btnZipAll.classList.add('disabled');
+      outboxSummary.textContent = '当前待导出区为空。请先在 iPhone 端选择照片或文件，再点“刷新待导出列表”。';
+      outboxList.innerHTML = '<div class="empty">暂无待导出文件。</div>';
+      return;
+    }
+
+    btnZipAll.classList.remove('disabled');
+    const pairHint = livePairs > 0 ? `，其中包含 <b>${livePairs} 组</b>同名实况原片双文件` : '';
+    outboxSummary.innerHTML = `<span class="ok">已就绪：共 ${files.length} 个文件（约 ${formatSize(totalBytes)}）</span>${pairHint}。`;
+
+    outboxList.innerHTML = files.map(item => {
+      const dlUrl = `/download?path=${encodeURIComponent(item.path)}`;
+      return `<div class="row">
+        <span class="row-name" title="${escapeHTML(item.path)}">${escapeHTML(item.path)}</span>
+        <span class="row-size">${formatSize(item.size)}</span>
+        <a class="dl-link" href="${dlUrl}">下载</a>
+      </div>`;
+    }).join('');
+
+    if (autoFocusIfReady) {
+      switchTab('download');
+    }
+  } catch (e) {
+    outboxSummary.innerHTML = `<span class="err">读取待导出列表失败（${escapeHTML(e.message)}），请确认 iPhone 保持亮屏且处于同一 Wi-Fi。</span>`;
+  }
+}
+
+refreshOutbox(true);
 </script>
 </body>
 </html>
