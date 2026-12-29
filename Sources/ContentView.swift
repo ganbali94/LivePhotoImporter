@@ -12,7 +12,6 @@ private enum ScanMode {
 private enum ActiveAction {
     case none
     case scanningInbox
-    case scanningFolder
     case scanningFiles
 }
 
@@ -24,7 +23,7 @@ struct ContentView: View {
     @State private var livePhotoModeEnabled = false
     @State private var inboxFiles: [StoredFileItem] = []
     @State private var inboxTotalBytes: Int64 = 0
-    @State private var showInboxList = false
+    @State private var inboxJumpHint: String?
 
     @State private var source: ImportSource?
     @State private var securityURLs: [URL] = []
@@ -33,12 +32,10 @@ struct ContentView: View {
     @State private var orphanPhotos: [URL] = []
     @State private var orphanVideos: [URL] = []
 
-    @State private var showFolderPicker = false
     @State private var showFilePicker = false
     @State private var showPairedList = false
     @State private var showOrphans = false
 
-    @State private var testFirstThreeOnly = false
     @State private var activeAction: ActiveAction = .none
     @State private var isImporting = false
     @State private var importTask: Task<Void, Never>?
@@ -98,16 +95,7 @@ struct ContentView: View {
                 }
             }
             .background {
-                // 三个独立挂载的 fileImporter，避免同一视图修饰符相互覆盖
-                Color.clear
-                    .frame(width: 0, height: 0)
-                    .fileImporter(
-                        isPresented: $showFolderPicker,
-                        allowedContentTypes: [.folder],
-                        allowsMultipleSelection: false
-                    ) { result in
-                        handleFolderSelection(result)
-                    }
+                // 两个独立挂载的 fileImporter，避免同一视图修饰符相互覆盖
                 Color.clear
                     .frame(width: 0, height: 0)
                     .fileImporter(
@@ -128,7 +116,6 @@ struct ContentView: View {
                     }
             }
             .onAppear {
-                wifiServer.setLivePhotoOnlyMode(livePhotoModeEnabled)
                 refreshInboxState()
                 refreshOutboxState()
             }
@@ -136,10 +123,12 @@ struct ContentView: View {
                 if phase == .active {
                     refreshInboxState()
                     refreshOutboxState()
+                    if livePhotoModeEnabled && source == .wifiInbox && !isImporting && !isScanning {
+                        scanWiFiInbox(silentIfEmpty: true)
+                    }
                 }
             }
             .onChange(of: livePhotoModeEnabled) { enabled in
-                wifiServer.setLivePhotoOnlyMode(enabled)
                 if enabled && !isImporting && !isScanning {
                     scanWiFiInbox(silentIfEmpty: true)
                 }
@@ -173,7 +162,6 @@ struct ContentView: View {
                 get: { wifiServer.isRunning },
                 set: { enabled in
                     if enabled {
-                        wifiServer.setLivePhotoOnlyMode(livePhotoModeEnabled)
                         wifiServer.start()
                     } else {
                         wifiServer.stop()
@@ -250,37 +238,30 @@ struct ContentView: View {
             )
 
             if !inboxFiles.isEmpty {
-                DisclosureGroup("查看已接收文件（\(inboxFiles.count) 个）", isExpanded: $showInboxList) {
-                    ForEach(inboxFiles.prefix(200)) { item in
-                        HStack {
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text(item.relativePath)
-                                    .font(.caption)
-                                    .lineLimit(1)
-                                Text(LivePhotoEngine.formatByteSize(item.sizeBytes))
-                                    .font(.caption2)
-                                    .foregroundColor(.secondary)
-                            }
-                            Spacer()
-                            Button(role: .destructive) {
-                                deleteSingleInboxFile(item)
-                            } label: {
-                                Image(systemName: "minus.circle")
-                                    .foregroundColor(.red)
-                            }
-                            .buttonStyle(.plain)
-                        }
-                    }
-                    if inboxFiles.count > 200 {
-                        Text("仅展示前 200 个，其余可在系统“文件”App 中查看。")
-                            .font(.caption2)
+                Button {
+                    openWiFiInboxInFilesApp()
+                } label: {
+                    HStack {
+                        Label("查看已接收文件（\(inboxFiles.count) 个）", systemImage: "folder")
+                        Spacer()
+                        Image(systemName: "arrow.up.forward.square")
+                            .font(.subheadline)
                             .foregroundColor(.secondary)
                     }
+                    .contentShape(Rectangle())
                 }
+                .buttonStyle(.plain)
+                .foregroundColor(.accentColor)
+            }
+
+            if let inboxJumpHint = inboxJumpHint {
+                Text(inboxJumpHint)
+                    .font(.caption)
+                    .foregroundColor(.secondary)
             }
 
             Toggle(isOn: $livePhotoModeEnabled) {
-                Label("实况照片合成模式（仅图片与 MOV）", systemImage: "livephoto")
+                Label("实况照片合成模式", systemImage: "livephoto")
             }
             .disabled(isImporting)
 
@@ -302,26 +283,10 @@ struct ContentView: View {
                 .disabled(isImporting)
 
                 Button {
-                    showFolderPicker = true
-                } label: {
-                    HStack {
-                        Label("选择共享或本地文件夹（支持 SMB）", systemImage: "folder")
-                        Spacer()
-                        if activeAction == .scanningFolder {
-                            ProgressView()
-                        }
-                    }
-                    .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .foregroundColor(.accentColor)
-                .disabled(isImporting)
-
-                Button {
                     showFilePicker = true
                 } label: {
                     HStack {
-                        Label("从“文件”App 多选图片与 MOV", systemImage: "photo.on.rectangle.angled")
+                        Label("从「文件」中选择文件", systemImage: "photo.on.rectangle.angled")
                         Spacer()
                         if activeAction == .scanningFiles {
                             ProgressView()
@@ -337,9 +302,9 @@ struct ContentView: View {
             Text("电脑 → 手机：接收文件与实况合成")
         } footer: {
             if livePhotoModeEnabled {
-                Text("已开启实况合成模式：电脑网页将自动限制为仅上传图片与 MOV 视频。如需通过 SMB 读取电脑共享，请先在系统“文件”App → 右上角“…”→ 连接服务器（smb://电脑IP），再点上方第二个选项。")
+                Text("扫描时会自动筛选同名图片与 MOV 进行配对，接收箱内的其他格式文件会被忽略；点「从「文件」中选择文件」也可直接多选本机或共享目录中的图片与 MOV。")
             } else {
-                Text("当前允许接收任意格式文件，传完后可在系统“文件”App → 我的 iPhone → 实况导入助手 → WiFiInbox 中查看使用；需要把原图与 MOV 合成实况照片时，打开上方开关即可。")
+                Text("当前允许接收任意格式文件，点击「查看已接收文件」可直接跳转到系统「文件」打开 WiFiInbox；需要把原图与 MOV 合成实况照片时，打开上方开关即可。")
             }
         }
     }
@@ -359,10 +324,6 @@ struct ContentView: View {
                 LabeledContent("未配对视频", value: "\(orphanVideos.count) 个")
 
                 if !pairs.isEmpty {
-                    Toggle("仅导入前 3 组用于测试", isOn: $testFirstThreeOnly)
-                        .disabled(isImporting)
-
-                    let targetCount = testFirstThreeOnly ? min(3, pairs.count) : pairs.count
                     if isImporting {
                         Button(role: .destructive) {
                             importTask?.cancel()
@@ -373,7 +334,7 @@ struct ContentView: View {
                         Button {
                             startImport()
                         } label: {
-                            Label("开始合成并导入相册（\(targetCount) 组）", systemImage: "square.and.arrow.down.on.square")
+                            Label("开始合成并导入相册（\(pairs.count) 组）", systemImage: "square.and.arrow.down.on.square")
                                 .font(.headline)
                         }
                     }
@@ -407,7 +368,7 @@ struct ContentView: View {
                     }
                 }
             } else {
-                Text("尚未扫描实况配对。请先通过 Wi-Fi 上传图片和 MOV，或点上方按钮扫描/选择文件夹。")
+                Text("尚未扫描实况配对。请先通过 Wi-Fi 上传图片和 MOV，或点上方按钮扫描/选择文件。")
                     .foregroundColor(.secondary)
             }
 
@@ -459,10 +420,10 @@ struct ContentView: View {
     private var exportSection: some View {
         Section {
             Button {
-                requestPhotosAndOpenPicker()
+                showExportFilePicker = true
             } label: {
                 HStack {
-                    Label("从系统“照片”选择（保留实况原片双文件）", systemImage: "livephoto")
+                    Label("从「文件」中选择文件", systemImage: "doc.badge.plus")
                     Spacer()
                 }
                 .contentShape(Rectangle())
@@ -472,10 +433,10 @@ struct ContentView: View {
             .disabled(isPreparingExport || isImporting)
 
             Button {
-                showExportFilePicker = true
+                requestPhotosAndOpenPicker()
             } label: {
                 HStack {
-                    Label("从“文件”App 选择普通文件", systemImage: "doc.badge.plus")
+                    Label("从「照片」中导出实况照片", systemImage: "livephoto")
                     Spacer()
                 }
                 .contentShape(Rectangle())
@@ -558,7 +519,7 @@ struct ContentView: View {
         } header: {
             Text("手机 → 电脑：无线导出到电脑")
         } footer: {
-            Text("实况照片会自动提取未修改的原图（HEIC/JPG）与同名原视频（MOV）放入待导出区；开启顶部 Wi-Fi 开关后在电脑浏览器切换到“导出到电脑”即可单文件下载或一键无压缩打包 ZIP 下载。")
+            Text("支持从「文件」选择任意文件，或从「照片」自动提取未修改的实况原图（HEIC/JPG）与同名原视频（MOV）放入待导出区；开启顶部 Wi-Fi 开关后在电脑浏览器切换到「导出到电脑」即可单文件下载或一键无压缩打包 ZIP 下载。")
         }
     }
 
@@ -601,7 +562,7 @@ struct ContentView: View {
                 }
                 Button("取消", role: .cancel) {}
             } message: {
-                Text("仅删除为 Wi-Fi 下载准备的临时副本，不会删除系统“照片”或“文件”App 中的原文件。")
+                Text("仅删除为 Wi-Fi 下载准备的临时副本，不会删除系统「照片」或「文件」中的原文件。")
             }
 
             if let cleanupMessage = cleanupMessage {
@@ -612,8 +573,43 @@ struct ContentView: View {
         } header: {
             Text("存储空间清理")
         } footer: {
-            Text("红色表示有可清理文件，变暗/黑色表示已清空无文件；清理仅删除本 App 内的临时副本，不会影响系统“照片”或电脑原文件。")
+            Text("红色表示有可清理文件，变暗/黑色表示已清空无文件；清理仅删除本 App 内的临时副本，不会影响系统「照片」或电脑原文件。")
         }
+    }
+
+    // MARK: - 跳转「文件」打开 WiFiInbox
+
+    private func openWiFiInboxInFilesApp() {
+        inboxJumpHint = nil
+        let inboxURL = LivePhotoEngine.wifiInboxDirectory
+        guard let targetURL = filesAppURL(for: inboxURL) else {
+            inboxJumpHint = "请手动打开系统「文件」→ 我的 iPhone → 实况导入助手 → WiFiInbox 查看。"
+            return
+        }
+
+        UIApplication.shared.open(targetURL, options: [:]) { success in
+            if success { return }
+            let docsURL = LivePhotoEngine.documentsDirectory
+            if let fallbackURL = filesAppURL(for: docsURL) {
+                UIApplication.shared.open(fallbackURL, options: [:]) { fallbackSuccess in
+                    if !fallbackSuccess {
+                        Task { @MainActor in
+                            self.inboxJumpHint = "当前系统未能自动跳转，请手动打开系统「文件」→ 我的 iPhone → 实况导入助手 → WiFiInbox 查看。"
+                        }
+                    }
+                }
+            } else {
+                Task { @MainActor in
+                    self.inboxJumpHint = "当前系统未能自动跳转，请手动打开系统「文件」→ 我的 iPhone → 实况导入助手 → WiFiInbox 查看。"
+                }
+            }
+        }
+    }
+
+    private func filesAppURL(for directoryURL: URL) -> URL? {
+        var components = URLComponents(url: directoryURL, resolvingAgainstBaseURL: false)
+        components?.scheme = "shareddocuments"
+        return components?.url
     }
 
     // MARK: - 方法逻辑
@@ -648,18 +644,6 @@ struct ContentView: View {
         source = .wifiInbox
         securityURLs = []
         runScan(mode: .folder(docsURL), action: .scanningInbox, silentIfEmpty: silentIfEmpty)
-    }
-
-    private func handleFolderSelection(_ result: Result<[URL], Error>) {
-        switch result {
-        case .success(let urls):
-            guard let folderURL = urls.first else { return }
-            source = .externalFolder
-            securityURLs = [folderURL]
-            runScan(mode: .folder(folderURL), action: .scanningFolder, silentIfEmpty: false)
-        case .failure(let error):
-            statusMessage = "选择文件夹失败：\(error.localizedDescription)"
-        }
     }
 
     private func handleFilesSelection(_ result: Result<[URL], Error>) {
@@ -723,7 +707,7 @@ struct ContentView: View {
     }
 
     private func startImport() {
-        let targets = testFirstThreeOnly ? Array(pairs.prefix(3)) : pairs
+        let targets = pairs
         guard !targets.isEmpty else { return }
 
         isImporting = true
@@ -825,7 +809,7 @@ struct ContentView: View {
             }
             msg += "。请开启顶部 Wi-Fi 开关并在电脑浏览器下载。"
             if result.skippedByLimitedPermission > 0 {
-                msg += " 另有 \(result.skippedByLimitedPermission) 项因“照片”为受限访问未能读取，请到系统设置改为“完全访问”。"
+                msg += " 另有 \(result.skippedByLimitedPermission) 项因「照片」为受限访问未能读取，请到系统设置改为“完全访问”。"
             }
             exportStatusMessage = msg
             refreshOutboxState()
@@ -857,23 +841,11 @@ struct ContentView: View {
                 isPreparingExport = false
                 exportCurrentName = ""
                 exportFailures = batch.failures
-                exportStatusMessage = "已添加 \(batch.exportedFileCount) 个普通文件到待导出区，请在电脑浏览器下载。"
+                exportStatusMessage = "已添加 \(batch.exportedFileCount) 个文件到待导出区，请在电脑浏览器下载。"
                 refreshOutboxState()
             }
         case .failure(let error):
-            exportStatusMessage = "选择普通文件失败：\(error.localizedDescription)"
-        }
-    }
-
-    private func deleteSingleInboxFile(_ item: StoredFileItem) {
-        do {
-            try LivePhotoEngine.removeStoredFile(item)
-            refreshInboxState()
-            if livePhotoModeEnabled && source == .wifiInbox {
-                scanWiFiInbox(silentIfEmpty: true)
-            }
-        } catch {
-            cleanupMessage = "删除接收箱文件失败：\(error.localizedDescription)"
+            exportStatusMessage = "选择文件失败：\(error.localizedDescription)"
         }
     }
 
@@ -896,6 +868,7 @@ struct ContentView: View {
             }
             wifiServer.receivedCount = 0
             wifiServer.lastUploadedName = ""
+            inboxJumpHint = nil
             cleanupMessage = "已清空本机接收箱，共删除 \(removed) 个文件。"
             refreshInboxState()
         } catch {

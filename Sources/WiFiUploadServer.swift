@@ -14,13 +14,6 @@ final class WiFiUploadServer: ObservableObject {
     private let queue = DispatchQueue(label: "com.local.livephotoimporter.wifi-http")
     private var listener: NWListener?
     private var activeConnections: [ObjectIdentifier: HTTPConnectionHandler] = [:]
-    private var livePhotoOnlyMode = false
-
-    func setLivePhotoOnlyMode(_ enabled: Bool) {
-        queue.async { [weak self] in
-            self?.livePhotoOnlyMode = enabled
-        }
-    }
 
     func start() {
         queue.async { [weak self] in
@@ -124,9 +117,6 @@ final class WiFiUploadServer: ObservableObject {
             queue: queue,
             inboxDirectory: LivePhotoEngine.wifiInboxDirectory,
             outboxDirectory: LivePhotoEngine.wifiOutboxDirectory,
-            isLivePhotoOnly: { [weak self] in
-                self?.livePhotoOnlyMode ?? false
-            },
             onFileSaved: { [weak self] displayName in
                 DispatchQueue.main.async {
                     self?.receivedCount += 1
@@ -189,7 +179,6 @@ private final class HTTPConnectionHandler {
     private let queue: DispatchQueue
     private let inboxDirectory: URL
     private let outboxDirectory: URL
-    private let isLivePhotoOnly: () -> Bool
     private let onFileSaved: (String) -> Void
     private let onDownloadActivity: (String) -> Void
     private let onFinished: (HTTPConnectionHandler) -> Void
@@ -213,7 +202,6 @@ private final class HTTPConnectionHandler {
         queue: DispatchQueue,
         inboxDirectory: URL,
         outboxDirectory: URL,
-        isLivePhotoOnly: @escaping () -> Bool,
         onFileSaved: @escaping (String) -> Void,
         onDownloadActivity: @escaping (String) -> Void,
         onFinished: @escaping (HTTPConnectionHandler) -> Void
@@ -222,7 +210,6 @@ private final class HTTPConnectionHandler {
         self.queue = queue
         self.inboxDirectory = inboxDirectory
         self.outboxDirectory = outboxDirectory
-        self.isLivePhotoOnly = isLivePhotoOnly
         self.onFileSaved = onFileSaved
         self.onDownloadActivity = onDownloadActivity
         self.onFinished = onFinished
@@ -327,12 +314,6 @@ private final class HTTPConnectionHandler {
             return
         }
 
-        if method == "GET" && path == "/api/config" {
-            let liveOnly = isLivePhotoOnly()
-            sendJSON(status: "200 OK", json: "{\"livePhotoOnly\":\(liveOnly ? "true" : "false")}")
-            return
-        }
-
         if method == "GET" && path == "/api/outbox" {
             handleOutboxList()
             return
@@ -357,11 +338,6 @@ private final class HTTPConnectionHandler {
 
             guard !fileName.isEmpty else {
                 sendJSON(status: "400 Bad Request", json: "{\"ok\":false,\"error\":\"缺少有效文件名\"}")
-                return
-            }
-
-            if isLivePhotoOnly() && !LivePhotoEngine.isLivePhotoAllowedFilename(fileName) {
-                sendJSON(status: "400 Bad Request", json: "{\"ok\":false,\"error\":\"手机端当前已开启实况合成模式，仅允许上传图片和 MOV 视频\"}")
                 return
             }
 
@@ -811,11 +787,7 @@ private final class HTTPConnectionHandler {
   .card{background:#fff;border-radius:16px;padding:22px;box-shadow:0 8px 26px rgba(0,0,0,.06)}
   .panel{display:none}
   .panel.active{display:block}
-  p.desc{font-size:14px;line-height:1.6;color:#4b5563;margin:0 0 14px}
-  .mode-bar{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;background:#f8fafc;border:1px solid #e2e8f0;border-radius:10px;padding:10px 14px;margin-bottom:16px;font-size:13px}
-  .mode-label{display:flex;align-items:center;gap:8px;cursor:pointer;font-weight:600;color:#1f2937}
-  .mode-label input{width:16px;height:16px;cursor:pointer}
-  .mode-hint{font-size:12px;color:#0a84ff}
+  p.desc{font-size:14px;line-height:1.6;color:#4b5563;margin:0 0 16px}
   .btns{display:flex;gap:10px;flex-wrap:wrap;margin-bottom:16px}
   button.btn,a.btn{display:inline-flex;align-items:center;justify-content:center;gap:6px;background:#0a84ff;color:#fff;border:0;border-radius:10px;padding:10px 16px;font-size:14px;font-weight:600;cursor:pointer;text-decoration:none}
   button.btn.secondary,a.btn.secondary{background:#e5e7eb;color:#111827}
@@ -849,17 +821,10 @@ private final class HTTPConnectionHandler {
 
   <div class="card">
     <div class="panel active" id="panelUpload">
-      <p class="desc" id="uploadDesc">默认支持上传<b>任意格式文件</b>（文档、音频、压缩包、图片、视频等），传完后可在 iPhone 系统「文件」App → 我的 iPhone → 实况导入助手 → WiFiInbox 中查看使用。</p>
-      <div class="mode-bar">
-        <label class="mode-label">
-          <input type="checkbox" id="chkLiveOnly">
-          <span>仅实况模式（只筛选图片与 MOV 视频）</span>
-        </label>
-        <span class="mode-hint" id="modeHint">当前：允许任意文件格式</span>
-      </div>
+      <p class="desc">支持上传<b>任意格式文件</b>（文档、音频、压缩包、图片、视频等），传完后可在 iPhone 系统「文件」→ 我的 iPhone → 实况导入助手 → WiFiInbox 中查看；若上传了配对原图与 MOV，可在手机端打开「实况照片合成模式」自动配对并合成实况。</p>
       <div class="btns">
-        <button class="btn" id="btnFiles">选择多个文件</button>
         <button class="btn secondary" id="btnFolder">选择整个文件夹</button>
+        <button class="btn" id="btnFiles">选择多个文件</button>
       </div>
       <input id="inputFolder" type="file" webkitdirectory multiple hidden>
       <input id="inputFiles" type="file" multiple hidden>
@@ -869,14 +834,14 @@ private final class HTTPConnectionHandler {
     </div>
 
     <div class="panel" id="panelDownload">
-      <p class="desc">先在 iPhone 端的「手机 → 电脑」区域挑好实况原片或普通文件，然后在这里<b>一键无压缩打包下载 .zip</b>（不占手机额外空间，也不怕浏览器拦截），或点击单个文件下载。</p>
+      <p class="desc">先在 iPhone 端的「手机 → 电脑」区域选好普通文件或实况照片，然后在这里<b>一键无压缩打包下载 .zip</b>（不占手机额外空间，也不怕浏览器拦截），或点击单个文件下载。</p>
       <div class="btns">
         <a class="btn disabled" id="btnZipAll" href="/download-all.zip">一键打包下载全部 (.zip)</a>
         <button class="btn secondary" id="btnRefreshOutbox">刷新待导出列表</button>
       </div>
       <div class="status" id="outboxSummary">正在读取手机待导出列表…</div>
       <div class="outbox-list" id="outboxList">
-        <div class="empty">暂无待导出文件。请在 iPhone 端添加照片或文件后点击“刷新待导出列表”。</div>
+        <div class="empty">暂无待导出文件。请在 iPhone 端添加文件或实况照片后点击「刷新待导出列表」。</div>
       </div>
     </div>
   </div>
@@ -895,17 +860,12 @@ function switchTab(which) {
   tabDownload.classList.toggle('active', !isUp);
   panelUpload.classList.toggle('active', isUp);
   panelDownload.classList.toggle('active', !isUp);
-  if (isUp) syncModeFromPhone();
-  else refreshOutbox(false);
+  if (!isUp) refreshOutbox(false);
 }
 tabUpload.onclick = () => switchTab('upload');
 tabDownload.onclick = () => switchTab('download');
 
-// --- 上传逻辑（电脑 -> 手机）---
-const liveAllowed = new Set(['heic','heif','jpg','jpeg','png','mov']);
-const chkLiveOnly = document.getElementById('chkLiveOnly');
-const modeHint = document.getElementById('modeHint');
-const uploadDesc = document.getElementById('uploadDesc');
+// --- 上传逻辑（电脑 -> 手机，支持任意格式）---
 const btnFolder = document.getElementById('btnFolder');
 const btnFiles = document.getElementById('btnFiles');
 const inputFolder = document.getElementById('inputFolder');
@@ -913,58 +873,17 @@ const inputFiles = document.getElementById('inputFiles');
 const statusEl = document.getElementById('status');
 const bar = document.getElementById('bar');
 const logEl = document.getElementById('log');
-let phoneForcesLiveOnly = false;
 
-function applyLiveModeUI() {
-  const liveOnly = phoneForcesLiveOnly || chkLiveOnly.checked;
-  chkLiveOnly.checked = liveOnly;
-  chkLiveOnly.disabled = phoneForcesLiveOnly;
-  if (liveOnly) {
-    inputFiles.setAttribute('accept', '.heic,.heif,.jpg,.jpeg,.png,.mov,image/*,video/quicktime');
-    modeHint.textContent = phoneForcesLiveOnly
-      ? '手机端已开启实况合成模式（仅图片与 MOV）'
-      : '当前：仅筛选图片与 MOV 视频';
-    uploadDesc.innerHTML = '已开启<b>仅实况模式</b>：只上传同名原图（<b>.HEIC / .JPG</b>）和原视频（<b>.MOV</b>），传完后在手机端一键合成为实况照片。';
-  } else {
-    inputFiles.removeAttribute('accept');
-    modeHint.textContent = '当前：允许任意文件格式';
-    uploadDesc.innerHTML = '默认支持上传<b>任意格式文件</b>（文档、音频、压缩包、图片、视频等），传完后可在 iPhone 系统「文件」App → 我的 iPhone → 实况导入助手 → WiFiInbox 中查看使用。';
-  }
-}
-
-chkLiveOnly.onchange = () => applyLiveModeUI();
-
-async function syncModeFromPhone() {
-  try {
-    const res = await fetch('/api/config', { cache: 'no-store' });
-    if (!res.ok) return;
-    const cfg = await res.json();
-    const nextForce = Boolean(cfg.livePhotoOnly);
-    if (nextForce !== phoneForcesLiveOnly) {
-      phoneForcesLiveOnly = nextForce;
-      chkLiveOnly.checked = nextForce;
-      applyLiveModeUI();
-    }
-  } catch (_) {}
-}
-
-btnFolder.onclick = async () => {
-  await syncModeFromPhone();
+btnFolder.onclick = () => {
   inputFolder.value = '';
   inputFolder.click();
 };
-btnFiles.onclick = async () => {
-  await syncModeFromPhone();
+btnFiles.onclick = () => {
   inputFiles.value = '';
   inputFiles.click();
 };
 inputFolder.onchange = () => uploadList(Array.from(inputFolder.files || []));
 inputFiles.onchange = () => uploadList(Array.from(inputFiles.files || []));
-
-function getExt(name) {
-  const i = name.lastIndexOf('.');
-  return i >= 0 ? name.slice(i + 1).toLowerCase() : '';
-}
 
 function getFolder(file) {
   const rel = file.webkitRelativePath || '';
@@ -974,17 +893,11 @@ function getFolder(file) {
 }
 
 async function uploadList(allFiles) {
-  await syncModeFromPhone();
-  const liveOnly = phoneForcesLiveOnly || chkLiveOnly.checked;
-  const files = liveOnly
-    ? allFiles.filter(f => f.size > 0 && liveAllowed.has(getExt(f.name)))
-    : allFiles.filter(f => !f.name.startsWith('.'));
+  const files = allFiles.filter(f => !f.name.startsWith('.'));
   const skipped = allFiles.length - files.length;
 
   if (!files.length) {
-    statusEl.textContent = liveOnly
-      ? '所选内容里没有可用的 HEIC/JPG/MOV 文件。'
-      : '没有选到可上传的文件。';
+    statusEl.textContent = '没有选到可上传的文件。';
     return;
   }
 
@@ -1021,13 +934,8 @@ async function uploadList(allFiles) {
     logEl.scrollTop = logEl.scrollHeight;
   }
 
-  const extra = skipped > 0
-    ? (liveOnly ? `（已跳过 ${skipped} 个非图片/视频文件）` : `（已跳过 ${skipped} 个隐藏文件）`)
-    : '';
-  const tailHint = liveOnly
-    ? '请回到 iPhone 的“实况导入助手”核对配对并导入相册。'
-    : '文件已存入 iPhone 本机接收箱（可在系统“文件”App → 我的 iPhone → 实况导入助手 → WiFiInbox 中查看，或在手机端开启实况合成模式）。';
-  statusEl.innerHTML = `<span class="${fail ? 'err' : 'ok'}">上传结束：成功 ${ok} 个，失败 ${fail} 个</span>${extra}<br>${tailHint}`;
+  const extra = skipped > 0 ? `（已跳过 ${skipped} 个隐藏文件）` : '';
+  statusEl.innerHTML = `<span class="${fail ? 'err' : 'ok'}">上传结束：成功 ${ok} 个，失败 ${fail} 个</span>${extra}<br>文件已存入 iPhone 本机接收箱（可在手机端点击「查看已接收文件」跳转「文件」查看，或打开「实况照片合成模式」合成实况）。`;
   btnFolder.disabled = false;
   btnFiles.disabled = false;
 }
@@ -1069,7 +977,7 @@ async function refreshOutbox(autoFocusIfReady) {
 
     if (files.length === 0) {
       btnZipAll.classList.add('disabled');
-      outboxSummary.textContent = '当前待导出区为空。请先在 iPhone 端选择照片或文件，再点“刷新待导出列表”。';
+      outboxSummary.textContent = '当前待导出区为空。请先在 iPhone 端选择文件或实况照片，再点「刷新待导出列表」。';
       outboxList.innerHTML = '<div class="empty">暂无待导出文件。</div>';
       return;
     }
@@ -1095,8 +1003,6 @@ async function refreshOutbox(autoFocusIfReady) {
   }
 }
 
-applyLiveModeUI();
-syncModeFromPhone();
 refreshOutbox(true);
 </script>
 </body>
