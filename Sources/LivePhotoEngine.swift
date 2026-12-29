@@ -21,7 +21,7 @@ struct ImportFailure: Identifiable {
     let reason: String
 }
 
-struct OutboxFileItem: Identifiable, Hashable {
+struct StoredFileItem: Identifiable, Hashable {
     let id: String
     let relativePath: String
     let fileName: String
@@ -29,8 +29,8 @@ struct OutboxFileItem: Identifiable, Hashable {
     let sizeBytes: Int64
 }
 
-struct OutboxSummary {
-    let files: [OutboxFileItem]
+struct FolderFilesSummary {
+    let files: [StoredFileItem]
     let totalBytes: Int64
     let livePhotoPairsCount: Int
 }
@@ -83,6 +83,11 @@ enum LivePhotoEngine {
             try? FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
         }
         return url
+    }
+
+    static func isLivePhotoAllowedFilename(_ filename: String) -> Bool {
+        let ext = (filename as NSString).pathExtension.lowercased()
+        return imagePriority[ext] != nil || videoExtensions.contains(ext)
     }
 
     static func beginSecurityAccess(for urls: [URL]) -> [URL] {
@@ -207,40 +212,25 @@ enum LivePhotoEngine {
         return ScanResult(pairs: pairs, orphanPhotos: orphanPhotos, orphanVideos: orphanVideos)
     }
 
-    static func clearInboxDirectory() throws -> Int {
-        let fm = FileManager.default
-        let docs = documentsDirectory
-        let contents = try fm.contentsOfDirectory(at: docs, includingPropertiesForKeys: nil)
-        var removed = 0
-        for item in contents {
-            if item.lastPathComponent == outboxFolderName {
-                continue
-            }
-            try fm.removeItem(at: item)
-            removed += 1
-        }
-        return removed
+    static func listInboxSummary() -> FolderFilesSummary {
+        let root = documentsDirectory.standardizedFileURL
+        let urls = collectFiles(in: root, excludingFolderNames: [outboxFolderName])
+        return buildSummary(from: urls, baseDirectory: root, stripPrefixFolder: "WiFiInbox/")
     }
 
-    static func clearOutboxDirectory() throws -> Int {
-        let fm = FileManager.default
-        let outbox = wifiOutboxDirectory
-        let contents = try fm.contentsOfDirectory(at: outbox, includingPropertiesForKeys: nil)
-        for item in contents {
-            try fm.removeItem(at: item)
-        }
-        return contents.count
-    }
-
-    static func removeOutboxFile(_ item: OutboxFileItem) throws {
-        try FileManager.default.removeItem(at: item.fileURL)
-    }
-
-    static func listOutboxSummary() -> OutboxSummary {
+    static func listOutboxSummary() -> FolderFilesSummary {
         let root = wifiOutboxDirectory.standardizedFileURL
-        let rootPrefix = root.path.hasSuffix("/") ? root.path : root.path + "/"
         let urls = collectFiles(in: root)
-        var items: [OutboxFileItem] = []
+        return buildSummary(from: urls, baseDirectory: root, stripPrefixFolder: nil)
+    }
+
+    private static func buildSummary(
+        from urls: [URL],
+        baseDirectory: URL,
+        stripPrefixFolder: String?
+    ) -> FolderFilesSummary {
+        let rootPrefix = baseDirectory.path.hasSuffix("/") ? baseDirectory.path : baseDirectory.path + "/"
+        var items: [StoredFileItem] = []
         var totalBytes: Int64 = 0
 
         for url in urls {
@@ -249,13 +239,16 @@ enum LivePhotoEngine {
                 continue
             }
             let stdPath = url.standardizedFileURL.path
-            let relPath = stdPath.hasPrefix(rootPrefix) ? String(stdPath.dropFirst(rootPrefix.count)) : name
+            var relPath = stdPath.hasPrefix(rootPrefix) ? String(stdPath.dropFirst(rootPrefix.count)) : name
+            if let strip = stripPrefixFolder, relPath.hasPrefix(strip) {
+                relPath = String(relPath.dropFirst(strip.count))
+            }
             let values = try? url.resourceValues(forKeys: [.fileSizeKey])
             let size = Int64(values?.fileSize ?? 0)
             totalBytes += size
             items.append(
-                OutboxFileItem(
-                    id: relPath,
+                StoredFileItem(
+                    id: stdPath,
                     relativePath: relPath,
                     fileName: name,
                     fileURL: url,
@@ -268,12 +261,41 @@ enum LivePhotoEngine {
             $0.relativePath.localizedStandardCompare($1.relativePath) == .orderedAscending
         }
 
-        let pairScan = scan(files: items.map(\.fileURL), baseDirectory: root)
-        return OutboxSummary(
+        let pairScan = scan(files: items.map(\.fileURL), baseDirectory: baseDirectory)
+        return FolderFilesSummary(
             files: items,
             totalBytes: totalBytes,
             livePhotoPairsCount: pairScan.pairs.count
         )
+    }
+
+    static func clearInboxDirectory() throws -> Int {
+        let fm = FileManager.default
+        let docs = documentsDirectory
+        let fileCount = listInboxSummary().files.count
+        let contents = try fm.contentsOfDirectory(at: docs, includingPropertiesForKeys: nil)
+        for item in contents {
+            if item.lastPathComponent == outboxFolderName {
+                continue
+            }
+            try fm.removeItem(at: item)
+        }
+        return fileCount
+    }
+
+    static func clearOutboxDirectory() throws -> Int {
+        let fm = FileManager.default
+        let outbox = wifiOutboxDirectory
+        let fileCount = listOutboxSummary().files.count
+        let contents = try fm.contentsOfDirectory(at: outbox, includingPropertiesForKeys: nil)
+        for item in contents {
+            try fm.removeItem(at: item)
+        }
+        return fileCount
+    }
+
+    static func removeStoredFile(_ item: StoredFileItem) throws {
+        try FileManager.default.removeItem(at: item.fileURL)
     }
 
     static func formatByteSize(_ bytes: Int64) -> String {

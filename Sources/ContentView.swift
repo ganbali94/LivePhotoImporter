@@ -17,9 +17,15 @@ private enum ActiveAction {
 }
 
 struct ContentView: View {
+    @Environment(\.scenePhase) private var scenePhase
     @StateObject private var wifiServer = WiFiUploadServer()
 
-    // MARK: - 导入状态（电脑 -> 手机）
+    // MARK: - 接收箱与实况合成状态（电脑 -> 手机）
+    @State private var livePhotoModeEnabled = false
+    @State private var inboxFiles: [StoredFileItem] = []
+    @State private var inboxTotalBytes: Int64 = 0
+    @State private var showInboxList = false
+
     @State private var source: ImportSource?
     @State private var securityURLs: [URL] = []
 
@@ -57,13 +63,14 @@ struct ContentView: View {
     @State private var exportStatusMessage: String?
     @State private var exportFailures: [ImportFailure] = []
 
-    @State private var outboxFiles: [OutboxFileItem] = []
+    @State private var outboxFiles: [StoredFileItem] = []
     @State private var outboxTotalBytes: Int64 = 0
     @State private var outboxLivePairCount = 0
 
     // MARK: - 清理与通用状态
     @State private var showClearInboxConfirm = false
     @State private var showClearOutboxConfirm = false
+    @State private var cleanupMessage: String?
     @State private var copiedTip = false
 
     private var isScanning: Bool {
@@ -74,63 +81,72 @@ struct ContentView: View {
         NavigationStack {
             List {
                 wifiSection
-                importSourceSection
-                importResultSection
-                if isImporting || progressTotal > 0 || successCount > 0 || !failures.isEmpty {
-                    importProgressSection
+                receiveAndLiveModeSection
+                if livePhotoModeEnabled {
+                    importResultSection
+                    if isImporting || progressTotal > 0 || successCount > 0 || !failures.isEmpty {
+                        importProgressSection
+                    }
                 }
                 exportSection
                 maintenanceSection
             }
             .navigationTitle("实况导入助手")
-            .fileImporter(
-                isPresented: $showFolderPicker,
-                allowedContentTypes: [.folder],
-                allowsMultipleSelection: false
-            ) { result in
-                handleFolderSelection(result)
-            }
-            .fileImporter(
-                isPresented: $showFilePicker,
-                allowedContentTypes: [.image, .movie],
-                allowsMultipleSelection: true
-            ) { result in
-                handleFilesSelection(result)
-            }
             .sheet(isPresented: $showPhotoPicker) {
                 PhotoLibraryPicker(isPresented: $showPhotoPicker) { localIdentifiers in
                     handlePickedPhotoIdentifiers(localIdentifiers)
                 }
             }
-            .confirmationDialog(
-                "确认清空本机接收箱？",
-                isPresented: $showClearInboxConfirm,
-                titleVisibility: .visible
-            ) {
-                Button("删除接收箱内全部文件", role: .destructive) {
-                    clearInbox()
-                }
-                Button("取消", role: .cancel) {}
-            } message: {
-                Text("仅删除电脑上传到本 App 的临时文件，不影响待导出区、系统相册或电脑备份。")
-            }
-            .confirmationDialog(
-                "确认清空待导出区？",
-                isPresented: $showClearOutboxConfirm,
-                titleVisibility: .visible
-            ) {
-                Button("删除待导出区全部副本", role: .destructive) {
-                    clearOutbox()
-                }
-                Button("取消", role: .cancel) {}
-            } message: {
-                Text("仅删除为 Wi-Fi 下载准备的临时副本，不会删除系统“照片”或“文件”App 中的原文件。")
+            .background {
+                // 三个独立挂载的 fileImporter，避免同一视图修饰符相互覆盖
+                Color.clear
+                    .frame(width: 0, height: 0)
+                    .fileImporter(
+                        isPresented: $showFolderPicker,
+                        allowedContentTypes: [.folder],
+                        allowsMultipleSelection: false
+                    ) { result in
+                        handleFolderSelection(result)
+                    }
+                Color.clear
+                    .frame(width: 0, height: 0)
+                    .fileImporter(
+                        isPresented: $showFilePicker,
+                        allowedContentTypes: [.image, .movie],
+                        allowsMultipleSelection: true
+                    ) { result in
+                        handleFilesSelection(result)
+                    }
+                Color.clear
+                    .frame(width: 0, height: 0)
+                    .fileImporter(
+                        isPresented: $showExportFilePicker,
+                        allowedContentTypes: [.item],
+                        allowsMultipleSelection: true
+                    ) { result in
+                        handleExportFileSelection(result)
+                    }
             }
             .onAppear {
+                wifiServer.setLivePhotoOnlyMode(livePhotoModeEnabled)
+                refreshInboxState()
                 refreshOutboxState()
             }
+            .onChange(of: scenePhase) { phase in
+                if phase == .active {
+                    refreshInboxState()
+                    refreshOutboxState()
+                }
+            }
+            .onChange(of: livePhotoModeEnabled) { enabled in
+                wifiServer.setLivePhotoOnlyMode(enabled)
+                if enabled && !isImporting && !isScanning {
+                    scanWiFiInbox(silentIfEmpty: true)
+                }
+            }
             .onChange(of: wifiServer.receivedCount) { _ in
-                if !isImporting && !isScanning {
+                refreshInboxState()
+                if livePhotoModeEnabled && !isImporting && !isScanning {
                     scanWiFiInbox(silentIfEmpty: true)
                 }
             }
@@ -147,14 +163,6 @@ struct ContentView: View {
                 UIApplication.shared.isIdleTimerDisabled = false
             }
         }
-        // 第三个 fileImporter 挂载在独立外层容器，避免与 List 内前两个产生 SwiftUI 修饰符冲突
-        .fileImporter(
-            isPresented: $showExportFilePicker,
-            allowedContentTypes: [.item],
-            allowsMultipleSelection: true
-        ) { result in
-            handleExportFileSelection(result)
-        }
     }
 
     // MARK: - 顶部：Wi-Fi 双向无线服务
@@ -165,6 +173,7 @@ struct ContentView: View {
                 get: { wifiServer.isRunning },
                 set: { enabled in
                     if enabled {
+                        wifiServer.setLivePhotoOnlyMode(livePhotoModeEnabled)
                         wifiServer.start()
                     } else {
                         wifiServer.stop()
@@ -225,65 +234,113 @@ struct ContentView: View {
         } header: {
             Text("Wi-Fi 无线传输（电脑 ↔ 手机）")
         } footer: {
-            Text("手机和 Windows 连同一个 Wi-Fi，开启开关后在电脑 Chrome/Edge 打开上方网址，即可上传文件到手机，或一键下载下方准备好的手机导出文件。")
+            Text("手机和 Windows 连同一个 Wi-Fi，开启开关后在电脑 Chrome/Edge 打开上方网址，即可双向互传任意文件，或打包下载手机导出的实况原片。")
         }
     }
 
-    // MARK: - 电脑 -> 手机：导入合成实况
+    // MARK: - 电脑 -> 手机：通用接收 + 可选实况合成模式
 
-    private var importSourceSection: some View {
+    private var receiveAndLiveModeSection: some View {
         Section {
-            Button {
-                scanWiFiInbox(silentIfEmpty: false)
-            } label: {
-                HStack {
-                    Label("扫描本机已接收文件", systemImage: "tray.and.arrow.down")
-                    Spacer()
-                    if activeAction == .scanningInbox {
-                        ProgressView()
+            LabeledContent(
+                "本机接收箱",
+                value: inboxFiles.isEmpty
+                    ? "0 个文件"
+                    : "\(inboxFiles.count) 个（\(LivePhotoEngine.formatByteSize(inboxTotalBytes))）"
+            )
+
+            if !inboxFiles.isEmpty {
+                DisclosureGroup("查看已接收文件（\(inboxFiles.count) 个）", isExpanded: $showInboxList) {
+                    ForEach(inboxFiles.prefix(200)) { item in
+                        HStack {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(item.relativePath)
+                                    .font(.caption)
+                                    .lineLimit(1)
+                                Text(LivePhotoEngine.formatByteSize(item.sizeBytes))
+                                    .font(.caption2)
+                                    .foregroundColor(.secondary)
+                            }
+                            Spacer()
+                            Button(role: .destructive) {
+                                deleteSingleInboxFile(item)
+                            } label: {
+                                Image(systemName: "minus.circle")
+                                    .foregroundColor(.red)
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                    if inboxFiles.count > 200 {
+                        Text("仅展示前 200 个，其余可在系统“文件”App 中查看。")
+                            .font(.caption2)
+                            .foregroundColor(.secondary)
                     }
                 }
-                .contentShape(Rectangle())
             }
-            .buttonStyle(.plain)
-            .foregroundColor(.accentColor)
+
+            Toggle(isOn: $livePhotoModeEnabled) {
+                Label("实况照片合成模式（仅图片与 MOV）", systemImage: "livephoto")
+            }
             .disabled(isImporting)
 
-            Button {
-                showFolderPicker = true
-            } label: {
-                HStack {
-                    Label("选择共享或本地文件夹（支持 SMB）", systemImage: "folder")
-                    Spacer()
-                    if activeAction == .scanningFolder {
-                        ProgressView()
+            if livePhotoModeEnabled {
+                Button {
+                    scanWiFiInbox(silentIfEmpty: false)
+                } label: {
+                    HStack {
+                        Label("扫描本机接收箱配对实况", systemImage: "tray.and.arrow.down")
+                        Spacer()
+                        if activeAction == .scanningInbox {
+                            ProgressView()
+                        }
                     }
+                    .contentShape(Rectangle())
                 }
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .foregroundColor(.accentColor)
-            .disabled(isImporting)
+                .buttonStyle(.plain)
+                .foregroundColor(.accentColor)
+                .disabled(isImporting)
 
-            Button {
-                showFilePicker = true
-            } label: {
-                HStack {
-                    Label("从“文件”App 多选文件", systemImage: "photo.on.rectangle.angled")
-                    Spacer()
-                    if activeAction == .scanningFiles {
-                        ProgressView()
+                Button {
+                    showFolderPicker = true
+                } label: {
+                    HStack {
+                        Label("选择共享或本地文件夹（支持 SMB）", systemImage: "folder")
+                        Spacer()
+                        if activeAction == .scanningFolder {
+                            ProgressView()
+                        }
                     }
+                    .contentShape(Rectangle())
                 }
-                .contentShape(Rectangle())
+                .buttonStyle(.plain)
+                .foregroundColor(.accentColor)
+                .disabled(isImporting)
+
+                Button {
+                    showFilePicker = true
+                } label: {
+                    HStack {
+                        Label("从“文件”App 多选图片与 MOV", systemImage: "photo.on.rectangle.angled")
+                        Spacer()
+                        if activeAction == .scanningFiles {
+                            ProgressView()
+                        }
+                    }
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .foregroundColor(.accentColor)
+                .disabled(isImporting)
             }
-            .buttonStyle(.plain)
-            .foregroundColor(.accentColor)
-            .disabled(isImporting)
         } header: {
-            Text("电脑 → 手机：选择或扫描配对文件")
+            Text("电脑 → 手机：接收文件与实况合成")
         } footer: {
-            Text("SMB 共享文件夹说明：先打开系统“文件”App → 右上角“…”→ 连接服务器 → 输入 smb://电脑IP 登录共享目录，再点上方第二个选项选中该文件夹。")
+            if livePhotoModeEnabled {
+                Text("已开启实况合成模式：电脑网页将自动限制为仅上传图片与 MOV 视频。如需通过 SMB 读取电脑共享，请先在系统“文件”App → 右上角“…”→ 连接服务器（smb://电脑IP），再点上方第二个选项。")
+            } else {
+                Text("当前允许接收任意格式文件，传完后可在系统“文件”App → 我的 iPhone → 实况导入助手 → WiFiInbox 中查看使用；需要把原图与 MOV 合成实况照片时，打开上方开关即可。")
+            }
         }
     }
 
@@ -350,7 +407,7 @@ struct ContentView: View {
                     }
                 }
             } else {
-                Text("尚未扫描文件。请先用 Wi-Fi 接收文件，或从“文件”App 选择文件夹/文件。")
+                Text("尚未扫描实况配对。请先通过 Wi-Fi 上传图片和 MOV，或点上方按钮扫描/选择文件夹。")
                     .foregroundColor(.secondary)
             }
 
@@ -501,11 +558,11 @@ struct ContentView: View {
         } header: {
             Text("手机 → 电脑：无线导出到电脑")
         } footer: {
-            Text("实况照片会自动提取未修改的原图（HEIC/JPG）与同名原视频（MOV）放入待导出区；随后开启顶部 Wi-Fi 开关并在电脑浏览器打开该网址，切换到“导出到电脑”即可单文件下载或一键无压缩打包 ZIP 下载。")
+            Text("实况照片会自动提取未修改的原图（HEIC/JPG）与同名原视频（MOV）放入待导出区；开启顶部 Wi-Fi 开关后在电脑浏览器切换到“导出到电脑”即可单文件下载或一键无压缩打包 ZIP 下载。")
         }
     }
 
-    // MARK: - 存储空间清理
+    // MARK: - 存储空间清理（确认框分别直接锚定在各自按钮上方）
 
     private var maintenanceSection: some View {
         Section {
@@ -514,7 +571,19 @@ struct ContentView: View {
             } label: {
                 Label("清空本机接收箱（电脑传来的文件）", systemImage: "trash")
             }
-            .disabled(isImporting || isScanning)
+            .disabled(isImporting || isScanning || inboxFiles.isEmpty)
+            .confirmationDialog(
+                "确认清空本机接收箱？",
+                isPresented: $showClearInboxConfirm,
+                titleVisibility: .visible
+            ) {
+                Button("删除接收箱内全部文件（\(inboxFiles.count) 个）", role: .destructive) {
+                    clearInbox()
+                }
+                Button("取消", role: .cancel) {}
+            } message: {
+                Text("仅删除电脑上传到本 App 的临时文件，不影响待导出区、系统相册或电脑备份。")
+            }
 
             Button(role: .destructive) {
                 showClearOutboxConfirm = true
@@ -522,10 +591,28 @@ struct ContentView: View {
                 Label("清空待导出区（准备给电脑的文件）", systemImage: "trash.slash")
             }
             .disabled(isPreparingExport || outboxFiles.isEmpty)
+            .confirmationDialog(
+                "确认清空待导出区？",
+                isPresented: $showClearOutboxConfirm,
+                titleVisibility: .visible
+            ) {
+                Button("删除待导出区全部副本（\(outboxFiles.count) 个）", role: .destructive) {
+                    clearOutbox()
+                }
+                Button("取消", role: .cancel) {}
+            } message: {
+                Text("仅删除为 Wi-Fi 下载准备的临时副本，不会删除系统“照片”或“文件”App 中的原文件。")
+            }
+
+            if let cleanupMessage = cleanupMessage {
+                Text(cleanupMessage)
+                    .font(.caption)
+                    .foregroundColor(.secondary)
+            }
         } header: {
             Text("存储空间清理")
         } footer: {
-            Text("清理仅删除本 App 内的临时副本，不会影响系统“照片”或电脑上的原文件。下载/导入确认无误后再清理即可释放空间。")
+            Text("红色表示有可清理文件，变暗/黑色表示已清空无文件；清理仅删除本 App 内的临时副本，不会影响系统“照片”或电脑原文件。")
         }
     }
 
@@ -533,6 +620,16 @@ struct ContentView: View {
 
     private func updateIdleTimer() {
         UIApplication.shared.isIdleTimerDisabled = wifiServer.isRunning || isImporting || isPreparingExport
+    }
+
+    private func refreshInboxState() {
+        Task {
+            let summary = await Task.detached(priority: .userInitiated) {
+                LivePhotoEngine.listInboxSummary()
+            }.value
+            inboxFiles = summary.files
+            inboxTotalBytes = summary.totalBytes
+        }
     }
 
     private func refreshOutboxState() {
@@ -768,12 +865,24 @@ struct ContentView: View {
         }
     }
 
-    private func deleteSingleOutboxFile(_ item: OutboxFileItem) {
+    private func deleteSingleInboxFile(_ item: StoredFileItem) {
         do {
-            try LivePhotoEngine.removeOutboxFile(item)
+            try LivePhotoEngine.removeStoredFile(item)
+            refreshInboxState()
+            if livePhotoModeEnabled && source == .wifiInbox {
+                scanWiFiInbox(silentIfEmpty: true)
+            }
+        } catch {
+            cleanupMessage = "删除接收箱文件失败：\(error.localizedDescription)"
+        }
+    }
+
+    private func deleteSingleOutboxFile(_ item: StoredFileItem) {
+        do {
+            try LivePhotoEngine.removeStoredFile(item)
             refreshOutboxState()
         } catch {
-            exportStatusMessage = "删除失败：\(error.localizedDescription)"
+            exportStatusMessage = "删除待导出文件失败：\(error.localizedDescription)"
         }
     }
 
@@ -787,20 +896,22 @@ struct ContentView: View {
             }
             wifiServer.receivedCount = 0
             wifiServer.lastUploadedName = ""
-            statusMessage = "已清空本机接收箱，共删除 \(removed) 个项目。"
+            cleanupMessage = "已清空本机接收箱，共删除 \(removed) 个文件。"
+            refreshInboxState()
         } catch {
-            statusMessage = "清理接收箱失败：\(error.localizedDescription)"
+            cleanupMessage = "清理接收箱失败：\(error.localizedDescription)"
         }
     }
 
     private func clearOutbox() {
         do {
             let removed = try LivePhotoEngine.clearOutboxDirectory()
-            exportStatusMessage = "已清空待导出区，共删除 \(removed) 个临时文件。"
+            cleanupMessage = "已清空待导出区，共删除 \(removed) 个文件。"
+            exportStatusMessage = nil
             exportFailures = []
             refreshOutboxState()
         } catch {
-            exportStatusMessage = "清理待导出区失败：\(error.localizedDescription)"
+            cleanupMessage = "清理待导出区失败：\(error.localizedDescription)"
         }
     }
 }
