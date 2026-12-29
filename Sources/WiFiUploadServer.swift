@@ -839,7 +839,7 @@ private final class HTTPConnectionHandler {
 <style>
   *{box-sizing:border-box}
   body{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,"Microsoft YaHei",sans-serif;background:#f3f5f8;margin:0;padding:24px 16px;color:#1f2937}
-  .wrap{max-width:720px;margin:0 auto}
+  .wrap{max-width:740px;margin:0 auto}
   .header{margin-bottom:16px}
   h1{font-size:22px;margin:0 0 6px}
   .sub{font-size:13px;color:#6b7280;margin:0}
@@ -856,15 +856,25 @@ private final class HTTPConnectionHandler {
   .panel{display:none}
   .panel.active{display:block}
   p.desc{font-size:14px;line-height:1.6;color:#4b5563;margin:0 0 16px}
-  .btns{display:flex;gap:10px;flex-wrap:wrap;margin-bottom:16px}
+  .btns{display:flex;gap:10px;flex-wrap:wrap;margin-bottom:14px}
   button.btn,a.btn{display:inline-flex;align-items:center;justify-content:center;gap:6px;background:#0a84ff;color:#fff;border:0;border-radius:10px;padding:10px 16px;font-size:14px;font-weight:600;cursor:pointer;text-decoration:none}
   button.btn.secondary,a.btn.secondary{background:#e5e7eb;color:#111827}
+  button.btn.danger,a.btn.danger{background:#fee2e2;color:#b91c1c}
+  button.btn.small{padding:6px 12px;font-size:12px;border-radius:8px}
   button.btn:disabled,a.btn.disabled{opacity:.45;pointer-events:none;cursor:not-allowed}
   .status{background:#f9fafb;border:1px solid #e5e7eb;border-radius:10px;padding:13px 14px;font-size:13px;line-height:1.65;min-height:46px}
   progress{width:100%;height:10px;margin-top:12px;display:none}
   .log{margin-top:12px;font-size:12px;color:#6b7280;max-height:220px;overflow-y:auto;white-space:pre-line}
   .ok{color:#059669;font-weight:600}
   .err{color:#dc2626}
+  .warn-box{display:none;margin:0 0 14px;background:#fffbeb;border:1px solid #fde68a;border-radius:12px;padding:14px 16px;font-size:13px;line-height:1.65;color:#78350f}
+  .warn-box.show{display:block}
+  .warn-title{font-weight:700;margin:0 0 6px;color:#92400e;display:flex;align-items:center;justify-content:space-between;gap:8px}
+  .warn-close{background:transparent;border:0;color:#92400e;font-size:16px;line-height:1;cursor:pointer;padding:2px 6px}
+  .warn-actions{display:flex;gap:8px;flex-wrap:wrap;margin:10px 0 8px}
+  .code-row{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin:6px 0}
+  code.inline{background:#fef3c7;border:1px solid #fcd34d;color:#78350f;padding:2px 7px;border-radius:6px;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:12px;word-break:break-all}
+  .note{font-size:12px;color:#92400e;margin:6px 0 0}
   .outbox-list{margin-top:14px;border:1px solid #e5e7eb;border-radius:10px;overflow:hidden;max-height:420px;overflow-y:auto}
   .row{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:10px 14px;border-bottom:1px solid #f0f2f5;font-size:13px}
   .row:last-child{border-bottom:0}
@@ -907,12 +917,41 @@ private final class HTTPConnectionHandler {
     </div>
 
     <div class="panel" id="panelDownload">
-      <p class="desc">先在 iPhone 端的「手机 → 电脑」区域选好文件或照片，然后在这里<b>一键无压缩打包下载 .zip</b>（不占手机额外空间，也不怕浏览器拦截），或点击单个文件下载。</p>
+      <p class="desc">先在 iPhone 端的「手机 → 电脑」区域选好文件或照片，然后在这里<b>一键下载到目录</b>（免解压缩）、<b>打包下载 .zip</b>，或点击单个文件下载。</p>
       <div class="btns">
-        <a class="btn disabled" id="btnZipAll" href="/download-all.zip">一键打包下载全部 (.zip)</a>
+        <button class="btn" id="btnDownloadDir" disabled>一键下载到目录</button>
+        <a class="btn secondary disabled" id="btnZipAll" href="/download-all.zip">打包下载全部 (.zip)</a>
         <button class="btn secondary" id="btnRefreshOutbox">刷新待导出列表</button>
+        <button class="btn danger" id="btnCancelDownload" style="display:none">取消下载</button>
       </div>
+
+      <div class="warn-box" id="dirTipBox">
+        <div class="warn-title">
+          <span>浏览器安全限制：当前局域网 http:// 默认不支持弹出「选保存目录」窗口</span>
+          <button class="warn-close" id="btnCloseTip" title="收起提示">×</button>
+        </div>
+        <div>Chrome / Edge 仅在安全上下文（或手动添加信任地址）下开放选择本地目录接口。你可以二选一免解压下载：</div>
+        <div class="warn-actions">
+          <button class="btn small" id="btnDirectBatch">直接逐个下载到默认「下载」目录（零设置）</button>
+        </div>
+        <div style="margin-top:8px"><b>或者一次性解锁「弹出窗口选任意目录」</b>（仅需设置一次）：</div>
+        <div class="code-row">
+          <span>1. 打开：</span>
+          <code class="inline">edge://flags/#unsafely-treat-insecure-origin-as-secure</code>
+          <button class="btn secondary small" id="btnCopyEdgeFlag">复制 Edge 地址</button>
+          <button class="btn secondary small" id="btnCopyChromeFlag">复制 Chrome 地址</button>
+        </div>
+        <div class="code-row">
+          <span>2. 改为 Enabled，填入当前网址：</span>
+          <code class="inline" id="originCode"></code>
+          <button class="btn secondary small" id="btnCopyOrigin">复制当前网址</button>
+        </div>
+        <div class="note">3. 点击浏览器右下角 Relaunch 重启后再点「一键下载到目录」即可选任意文件夹。（若以后路由器重新分配了手机 IP，需同步更新该地址；请仅添加信任的家庭局域网地址。）</div>
+      </div>
+
       <div class="status" id="outboxSummary">正在读取手机待导出列表…</div>
+      <progress id="outboxBar" value="0" max="100"></progress>
+      <div class="log" id="outboxLog"></div>
       <div class="outbox-list" id="outboxList">
         <div class="empty">暂无待导出文件。请在 iPhone 端添加文件或照片后点击「刷新待导出列表」。</div>
       </div>
@@ -940,14 +979,30 @@ const statusEl = document.getElementById('status');
 const bar = document.getElementById('bar');
 const logEl = document.getElementById('log');
 
+const btnDownloadDir = document.getElementById('btnDownloadDir');
 const btnZipAll = document.getElementById('btnZipAll');
 const btnRefreshOutbox = document.getElementById('btnRefreshOutbox');
+const btnCancelDownload = document.getElementById('btnCancelDownload');
+const dirTipBox = document.getElementById('dirTipBox');
+const btnCloseTip = document.getElementById('btnCloseTip');
+const btnDirectBatch = document.getElementById('btnDirectBatch');
+const originCode = document.getElementById('originCode');
+const btnCopyEdgeFlag = document.getElementById('btnCopyEdgeFlag');
+const btnCopyChromeFlag = document.getElementById('btnCopyChromeFlag');
+const btnCopyOrigin = document.getElementById('btnCopyOrigin');
 const outboxSummary = document.getElementById('outboxSummary');
+const outboxBar = document.getElementById('outboxBar');
+const outboxLog = document.getElementById('outboxLog');
 const outboxList = document.getElementById('outboxList');
+
+originCode.textContent = location.origin;
 
 let isDisconnected = false;
 let isUploading = false;
-let outboxHasFiles = false;
+let isBatchDownloading = false;
+let cancelBatchFlag = false;
+let currentDownloadController = null;
+let outboxFilesData = [];
 let sse = null;
 let pageUnloading = false;
 
@@ -959,6 +1014,52 @@ window.addEventListener('beforeunload', () => {
   }
 });
 
+// 兼容局域网 http:// 非安全上下文的复制工具
+async function copyText(text, btn) {
+  const original = btn.textContent;
+  let ok = false;
+  if (navigator.clipboard && window.isSecureContext) {
+    try {
+      await navigator.clipboard.writeText(text);
+      ok = true;
+    } catch (_) {}
+  }
+  if (!ok) {
+    try {
+      const ta = document.createElement('textarea');
+      ta.value = text;
+      ta.setAttribute('readonly', '');
+      ta.style.position = 'fixed';
+      ta.style.left = '-9999px';
+      document.body.appendChild(ta);
+      ta.select();
+      ok = document.execCommand('copy');
+      document.body.removeChild(ta);
+    } catch (_) {}
+  }
+  btn.textContent = ok ? '已复制' : '请手动复制';
+  setTimeout(() => { btn.textContent = original; }, 1600);
+}
+
+btnCopyEdgeFlag.onclick = () => copyText('edge://flags/#unsafely-treat-insecure-origin-as-secure', btnCopyEdgeFlag);
+btnCopyChromeFlag.onclick = () => copyText('chrome://flags/#unsafely-treat-insecure-origin-as-secure', btnCopyChromeFlag);
+btnCopyOrigin.onclick = () => copyText(location.origin, btnCopyOrigin);
+btnCloseTip.onclick = () => dirTipBox.classList.remove('show');
+
+function syncDownloadButtons() {
+  const hasFiles = outboxFilesData.length > 0;
+  const blocked = isDisconnected || isBatchDownloading || !hasFiles;
+  btnDownloadDir.disabled = blocked;
+  btnDirectBatch.disabled = blocked;
+  btnRefreshOutbox.disabled = isDisconnected || isBatchDownloading;
+  if (blocked) {
+    btnZipAll.classList.add('disabled');
+  } else {
+    btnZipAll.classList.remove('disabled');
+  }
+  btnCancelDownload.style.display = isBatchDownloading ? 'inline-flex' : 'none';
+}
+
 function setDisconnectedState(disconnected, message) {
   isDisconnected = disconnected;
   if (disconnected) {
@@ -967,8 +1068,7 @@ function setDisconnectedState(disconnected, message) {
     mainCard.classList.add('disconnected');
     btnFolder.disabled = true;
     btnFiles.disabled = true;
-    btnRefreshOutbox.disabled = true;
-    btnZipAll.classList.add('disabled');
+    dirTipBox.classList.remove('show');
   } else {
     disconnectBanner.classList.remove('show');
     mainCard.classList.remove('disconnected');
@@ -976,11 +1076,8 @@ function setDisconnectedState(disconnected, message) {
       btnFolder.disabled = false;
       btnFiles.disabled = false;
     }
-    btnRefreshOutbox.disabled = false;
-    if (outboxHasFiles) {
-      btnZipAll.classList.remove('disabled');
-    }
   }
+  syncDownloadButtons();
 }
 
 function connectSSE() {
@@ -1049,7 +1146,7 @@ function switchTab(which) {
   tabDownload.classList.toggle('active', !isUp);
   panelUpload.classList.toggle('active', isUp);
   panelDownload.classList.toggle('active', !isUp);
-  if (!isUp && !isDisconnected) refreshOutbox(false);
+  if (!isUp && !isDisconnected && !isBatchDownloading) refreshOutbox(false);
 }
 tabUpload.onclick = () => switchTab('upload');
 tabDownload.onclick = () => switchTab('download');
@@ -1145,24 +1242,243 @@ function escapeHTML(str) {
     .replace(/"/g, '&quot;');
 }
 
+function splitNameAndExt(fileName) {
+  const idx = fileName.lastIndexOf('.');
+  if (idx <= 0) return { stem: fileName, ext: '' };
+  return { stem: fileName.slice(0, idx), ext: fileName.slice(idx) };
+}
+
+function sanitizeSegment(seg) {
+  return String(seg || '').replace(/[<>:"/\\|?*\x00-\x1f]/g, '_').trim() || '_';
+}
+
+async function fileExistsInDir(dirHandle, name) {
+  try {
+    await dirHandle.getFileHandle(name, { create: false });
+    return true;
+  } catch (e) {
+    return false;
+  }
+}
+
+async function ensureSubDir(rootHandle, parts) {
+  let curr = rootHandle;
+  for (const part of parts) {
+    curr = await curr.getDirectoryHandle(sanitizeSegment(part), { create: true });
+  }
+  return curr;
+}
+
+btnCancelDownload.onclick = () => {
+  cancelBatchFlag = true;
+  if (currentDownloadController) {
+    try { currentDownloadController.abort(); } catch (_) {}
+  }
+};
+
+// 一键下载到指定目录（使用 File System Access API；若当前 http:// 网页被浏览器限制则显示说明与免解压逐个下载按钮）
+btnDownloadDir.onclick = async () => {
+  if (isDisconnected || isBatchDownloading || outboxFilesData.length === 0) return;
+
+  if (typeof window.showDirectoryPicker !== 'function') {
+    dirTipBox.classList.add('show');
+    return;
+  }
+
+  let rootDir;
+  try {
+    rootDir = await window.showDirectoryPicker({ mode: 'readwrite' });
+  } catch (e) {
+    if (e && e.name === 'AbortError') return;
+    dirTipBox.classList.add('show');
+    return;
+  }
+
+  dirTipBox.classList.remove('show');
+  isBatchDownloading = true;
+  cancelBatchFlag = false;
+  syncDownloadButtons();
+
+  const items = outboxFilesData.slice();
+  outboxBar.style.display = 'block';
+  outboxBar.max = items.length;
+  outboxBar.value = 0;
+  outboxLog.textContent = '';
+
+  // 预先记录同名实况双文件（同目录下相同主文件名）避免重命名时拆散配对
+  const groupCache = new Map();
+  const stemExtMap = new Map();
+  for (const item of items) {
+    const segs = item.path.split('/').filter(Boolean);
+    const dirKey = segs.slice(0, -1).join('/');
+    const fileName = sanitizeSegment(segs[segs.length - 1] || item.name);
+    const { stem, ext } = splitNameAndExt(fileName);
+    const groupKey = `${dirKey}||${stem.toLowerCase()}`;
+    if (!stemExtMap.has(groupKey)) stemExtMap.set(groupKey, []);
+    stemExtMap.get(groupKey).push(ext);
+  }
+
+  let ok = 0, fail = 0;
+  for (let i = 0; i < items.length; i++) {
+    if (cancelBatchFlag) {
+      outboxLog.textContent += '— 已手动取消剩余下载 —\n';
+      break;
+    }
+
+    const item = items[i];
+    const segs = item.path.split('/').filter(Boolean);
+    const dirParts = segs.slice(0, -1);
+    const dirKey = dirParts.join('/');
+    const rawFileName = sanitizeSegment(segs[segs.length - 1] || item.name);
+    const { stem, ext } = splitNameAndExt(rawFileName);
+    const groupKey = `${dirKey}||${stem.toLowerCase()}`;
+
+    outboxSummary.textContent = `正在下载 (${i + 1}/${items.length})：${item.path}`;
+    let writable = null;
+    try {
+      const targetDir = await ensureSubDir(rootDir, dirParts);
+
+      // 计算目标文件名（若目录中已存在同名文件，则按组统一追加 _2/_3 防止覆盖，并保持实况双文件同名）
+      let finalStem = stem;
+      if (groupCache.has(groupKey)) {
+        finalStem = groupCache.get(groupKey);
+      } else {
+        const groupExts = stemExtMap.get(groupKey) || [ext];
+        let counter = 1;
+        while (true) {
+          const candidateStem = counter === 1 ? stem : `${stem}_${counter}`;
+          let conflict = false;
+          for (const gExt of groupExts) {
+            if (await fileExistsInDir(targetDir, candidateStem + gExt)) {
+              conflict = true;
+              break;
+            }
+          }
+          if (!conflict) {
+            finalStem = candidateStem;
+            break;
+          }
+          counter++;
+        }
+        groupCache.set(groupKey, finalStem);
+      }
+      const targetFileName = finalStem + ext;
+      const renamedNote = targetFileName !== rawFileName ? `（重命名为 ${targetFileName} 防覆盖）` : '';
+
+      const controller = new AbortController();
+      currentDownloadController = controller;
+      const res = await fetch(`/download?path=${encodeURIComponent(item.path)}`, {
+        cache: 'no-store',
+        signal: controller.signal
+      });
+      if (!res.ok) throw new Error('HTTP ' + res.status);
+
+      const fileHandle = await targetDir.getFileHandle(targetFileName, { create: true });
+      writable = await fileHandle.createWritable();
+
+      if (res.body && typeof res.body.getReader === 'function') {
+        const reader = res.body.getReader();
+        while (true) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          await writable.write(value);
+        }
+      } else {
+        const blob = await res.blob();
+        await writable.write(blob);
+      }
+      await writable.close();
+      writable = null;
+      currentDownloadController = null;
+
+      ok++;
+      outboxLog.textContent += `✓ ${item.path}${renamedNote}\n`;
+    } catch (e) {
+      currentDownloadController = null;
+      if (writable) {
+        try { await writable.abort(); } catch (_) {}
+      }
+      if (cancelBatchFlag && e && e.name === 'AbortError') {
+        outboxLog.textContent += `— 已取消：${item.path}\n`;
+        break;
+      }
+      fail++;
+      outboxLog.textContent += `✗ ${item.path}（${e && e.message ? e.message : '写入失败'}）\n`;
+    }
+
+    outboxBar.value = i + 1;
+    outboxLog.scrollTop = outboxLog.scrollHeight;
+  }
+
+  isBatchDownloading = false;
+  currentDownloadController = null;
+  const folderLabel = rootDir.name ? `「${escapeHTML(rootDir.name)}」` : '所选目录';
+  const cancelNote = cancelBatchFlag ? '（已中途取消）' : '';
+  outboxSummary.innerHTML = `<span class="${fail ? 'err' : 'ok'}">下载结束${cancelNote}：成功 ${ok} 个，失败 ${fail} 个</span>，已直接保存至 ${folderLabel}（无需解压缩）。`;
+  syncDownloadButtons();
+};
+
+// 零设置兜底：免解压逐个直接下载到浏览器默认「下载」目录
+btnDirectBatch.onclick = async () => {
+  if (isDisconnected || isBatchDownloading || outboxFilesData.length === 0) return;
+
+  isBatchDownloading = true;
+  cancelBatchFlag = false;
+  syncDownloadButtons();
+
+  const items = outboxFilesData.slice();
+  outboxBar.style.display = 'block';
+  outboxBar.max = items.length;
+  outboxBar.value = 0;
+  outboxLog.textContent = '';
+
+  let triggered = 0;
+  for (let i = 0; i < items.length; i++) {
+    if (cancelBatchFlag) {
+      outboxLog.textContent += '— 已停止触发后续下载 —\n';
+      break;
+    }
+    const item = items[i];
+    outboxSummary.textContent = `正在触发浏览器下载 (${i + 1}/${items.length})：${item.path}`;
+
+    const a = document.createElement('a');
+    a.href = `/download?path=${encodeURIComponent(item.path)}`;
+    a.download = item.name || item.path.split('/').pop();
+    a.style.display = 'none';
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+
+    triggered++;
+    outboxLog.textContent += `↓ 已开始下载：${item.path}\n`;
+    outboxBar.value = i + 1;
+    outboxLog.scrollTop = outboxLog.scrollHeight;
+
+    if (i < items.length - 1) {
+      await new Promise(r => setTimeout(r, 450));
+    }
+  }
+
+  isBatchDownloading = false;
+  outboxSummary.innerHTML = `<span class="ok">已向浏览器发送 ${triggered} 个文件的下载请求</span>（请留意地址栏如提示「允许下载多个文件」，点击「允许」即可直接存入默认「下载」目录，无需解压）。`;
+  syncDownloadButtons();
+};
+
 function renderOutboxData(data, autoFocusIfReady) {
   const files = data.files || [];
   const totalBytes = data.totalBytes || 0;
   const livePairs = data.livePairs || 0;
 
-  outboxHasFiles = files.length > 0;
+  outboxFilesData = files;
   badgeCount.textContent = files.length > 0 ? ` (${files.length})` : '';
 
   if (files.length === 0) {
-    btnZipAll.classList.add('disabled');
     outboxSummary.textContent = '当前待导出区为空。请先在 iPhone 端选择文件或照片，再点「刷新待导出列表」。';
     outboxList.innerHTML = '<div class="empty">暂无待导出文件。</div>';
+    syncDownloadButtons();
     return;
   }
 
-  if (!isDisconnected) {
-    btnZipAll.classList.remove('disabled');
-  }
   const pairHint = livePairs > 0 ? `，其中包含 <b>${livePairs} 组</b>同名实况原片双文件` : '';
   outboxSummary.innerHTML = `<span class="ok">已就绪：共 ${files.length} 个文件（约 ${formatSize(totalBytes)}）</span>${pairHint}。`;
 
@@ -1174,6 +1490,8 @@ function renderOutboxData(data, autoFocusIfReady) {
       <a class="dl-link" href="${dlUrl}">下载</a>
     </div>`;
   }).join('');
+
+  syncDownloadButtons();
 
   if (autoFocusIfReady) {
     switchTab('download');

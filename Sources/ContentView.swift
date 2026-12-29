@@ -88,32 +88,32 @@ struct ContentView: View {
                 exportSection
                 maintenanceSection
             }
-            .navigationTitle("文件传输助手")
+            .listStyle(.insetGrouped)
+            .toolbar(.hidden, for: .navigationBar)
             .sheet(isPresented: $showPhotoPicker) {
                 PhotoLibraryPicker(isPresented: $showPhotoPicker) { localIdentifiers in
                     handlePickedPhotoIdentifiers(localIdentifiers)
                 }
             }
             .background {
-                // 两个独立挂载的 fileImporter，避免同一视图修饰符相互覆盖
-                Color.clear
-                    .frame(width: 0, height: 0)
-                    .fileImporter(
-                        isPresented: $showFilePicker,
-                        allowedContentTypes: [.image, .movie],
-                        allowsMultipleSelection: true
-                    ) { result in
-                        handleFilesSelection(result)
-                    }
-                Color.clear
-                    .frame(width: 0, height: 0)
-                    .fileImporter(
-                        isPresented: $showExportFilePicker,
-                        allowedContentTypes: [.item],
-                        allowsMultipleSelection: true
-                    ) { result in
-                        handleExportFileSelection(result)
-                    }
+                // 使用原生 UIDocumentPickerViewController（不指定 App 沙盒目录，并默认显示文件扩展名）
+                DocumentPickerPresenter(
+                    isPresented: $showFilePicker,
+                    contentTypes: [.image, .movie],
+                    allowsMultipleSelection: true
+                ) { urls in
+                    handleFilesSelection(.success(urls))
+                }
+                .frame(width: 0, height: 0)
+
+                DocumentPickerPresenter(
+                    isPresented: $showExportFilePicker,
+                    contentTypes: [.item],
+                    allowsMultipleSelection: true
+                ) { urls in
+                    handleExportFileSelection(.success(urls))
+                }
+                .frame(width: 0, height: 0)
             }
             .onAppear {
                 refreshInboxState()
@@ -220,7 +220,17 @@ struct ContentView: View {
                     .foregroundColor(.red)
             }
         } header: {
-            Text("Wi-Fi 无线传输（电脑 ↔ 手机）")
+            VStack(alignment: .leading, spacing: 14) {
+                Text("文件传输助手")
+                    .font(.system(size: 32, weight: .bold))
+                    .foregroundColor(.primary)
+                    .textCase(nil)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.85)
+                    .padding(.top, 10)
+                    .accessibilityAddTraits(.isHeader)
+                Text("Wi-Fi 无线传输（电脑 ↔ 手机）")
+            }
         } footer: {
             Text("手机和 Windows 连同一个 Wi-Fi，开启开关后在电脑 Chrome/Edge 打开上方网址，即可双向互传任意文件，或打包下载手机导出的文件与照片。")
         }
@@ -923,6 +933,94 @@ private struct PhotoLibraryPicker: UIViewControllerRepresentable {
             if !ids.isEmpty {
                 parent.onSelectIdentifiers(ids)
             }
+        }
+    }
+}
+private struct DocumentPickerPresenter: UIViewControllerRepresentable {
+    @Binding var isPresented: Bool
+    let contentTypes: [UTType]
+    let allowsMultipleSelection: Bool
+    let onPick: ([URL]) -> Void
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator(parent: self)
+    }
+
+    func makeUIViewController(context: Context) -> UIViewController {
+        let controller = UIViewController()
+        controller.view.backgroundColor = .clear
+        controller.view.isUserInteractionEnabled = false
+        return controller
+    }
+
+    func updateUIViewController(_ uiViewController: UIViewController, context: Context) {
+        context.coordinator.parent = self
+        guard isPresented else {
+            context.coordinator.hasPresented = false
+            return
+        }
+        guard !context.coordinator.hasPresented else { return }
+
+        DispatchQueue.main.async {
+            let coord = context.coordinator
+            guard coord.parent.isPresented, !coord.hasPresented else { return }
+            guard let topVC = Self.topViewController(from: uiViewController),
+                  !(topVC is UIDocumentPickerViewController) else {
+                coord.parent.isPresented = false
+                return
+            }
+
+            let picker = UIDocumentPickerViewController(
+                forOpeningContentTypes: coord.parent.contentTypes,
+                asCopy: false
+            )
+            picker.allowsMultipleSelection = coord.parent.allowsMultipleSelection
+            picker.shouldShowFileExtensions = true
+            picker.directoryURL = nil
+            picker.delegate = coord
+            picker.presentationController?.delegate = coord
+            coord.hasPresented = true
+            topVC.present(picker, animated: true)
+        }
+    }
+
+    private static func topViewController(from base: UIViewController) -> UIViewController? {
+        let keyRoot = UIApplication.shared.connectedScenes
+            .compactMap { $0 as? UIWindowScene }
+            .flatMap { $0.windows }
+            .first(where: { $0.isKeyWindow })?
+            .rootViewController
+        var current: UIViewController? = base.view.window?.rootViewController ?? keyRoot ?? base
+        while let presented = current?.presentedViewController {
+            current = presented
+        }
+        return current
+    }
+
+    final class Coordinator: NSObject, UIDocumentPickerDelegate, UIAdaptivePresentationControllerDelegate {
+        var parent: DocumentPickerPresenter
+        var hasPresented = false
+
+        init(parent: DocumentPickerPresenter) {
+            self.parent = parent
+        }
+
+        func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) {
+            hasPresented = false
+            parent.isPresented = false
+            if !urls.isEmpty {
+                parent.onPick(urls)
+            }
+        }
+
+        func documentPickerWasCancelled(_ controller: UIDocumentPickerViewController) {
+            hasPresented = false
+            parent.isPresented = false
+        }
+
+        func presentationControllerDidDismiss(_ presentationController: UIPresentationController) {
+            hasPresented = false
+            parent.isPresented = false
         }
     }
 }
