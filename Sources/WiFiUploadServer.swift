@@ -23,7 +23,7 @@ final class WiFiUploadServer: ObservableObject {
 
     func stop() {
         queue.async { [weak self] in
-            self?.stopOnQueue()
+            self?.stopOnQueue(gracefulSSE: true)
         }
     }
 
@@ -33,7 +33,7 @@ final class WiFiUploadServer: ObservableObject {
     }
 
     private func startOnQueue(ports: [UInt16]) {
-        stopOnQueue()
+        stopOnQueue(gracefulSSE: false)
         guard let ip = Self.wifiIPv4Address() else {
             DispatchQueue.main.async {
                 self.isRunning = false
@@ -98,13 +98,22 @@ final class WiFiUploadServer: ObservableObject {
         }
     }
 
-    private func stopOnQueue() {
+    private func stopOnQueue(gracefulSSE: Bool) {
         listener?.cancel()
         listener = nil
-        for handler in activeConnections.values {
-            handler.cancel()
+
+        let handlers = Array(activeConnections.values)
+        for handler in handlers {
+            if gracefulSSE && handler.isSSE {
+                handler.notifyShutdownAndClose()
+            } else {
+                handler.cancel()
+            }
         }
-        activeConnections.removeAll()
+        if !gracefulSSE {
+            activeConnections.removeAll()
+        }
+
         DispatchQueue.main.async {
             self.isRunning = false
             self.serverURLString = nil
@@ -183,6 +192,9 @@ private final class HTTPConnectionHandler {
     private let onDownloadActivity: (String) -> Void
     private let onFinished: (HTTPConnectionHandler) -> Void
 
+    private(set) var isSSE = false
+    private var shutdownSent = false
+
     private var headerBuffer = Data()
     private var headerParsed = false
     private var isUploading = false
@@ -230,6 +242,18 @@ private final class HTTPConnectionHandler {
 
     func cancel() {
         cleanupAndFinish(deleteTemp: true)
+    }
+
+    func notifyShutdownAndClose() {
+        guard !closed, !shutdownSent else { return }
+        shutdownSent = true
+        let payload = Data("event: shutdown\ndata: closed\n\n".utf8)
+        connection.send(content: payload, completion: .contentProcessed { [weak self] _ in
+            self?.cleanupAndFinish(deleteTemp: false)
+        })
+        queue.asyncAfter(deadline: .now() + 0.5) { [weak self] in
+            self?.cleanupAndFinish(deleteTemp: false)
+        }
     }
 
     private func receiveNextChunk() {
@@ -314,6 +338,11 @@ private final class HTTPConnectionHandler {
             return
         }
 
+        if method == "GET" && path == "/api/events" {
+            handleSSEConnect()
+            return
+        }
+
         if method == "GET" && path == "/api/outbox" {
             handleOutboxList()
             return
@@ -393,6 +422,39 @@ private final class HTTPConnectionHandler {
         }
 
         sendResponse(status: "404 Not Found", contentType: "text/plain; charset=utf-8", body: Data("Not Found".utf8))
+    }
+
+    // MARK: - SSE 极轻量单向断开通知通道（无定时轮询）
+
+    private func handleSSEConnect() {
+        isSSE = true
+        var response = "HTTP/1.1 200 OK\r\n"
+        response += "Content-Type: text/event-stream; charset=utf-8\r\n"
+        response += "Cache-Control: no-cache, no-store\r\n"
+        response += "Connection: keep-alive\r\n"
+        response += "\r\n"
+        response += "event: connected\ndata: ok\n\n"
+
+        connection.send(content: Data(response.utf8), completion: .contentProcessed { [weak self] error in
+            guard let self = self, !self.closed else { return }
+            if error != nil {
+                self.cleanupAndFinish(deleteTemp: false)
+                return
+            }
+            self.monitorSSEDisconnect()
+        })
+    }
+
+    private func monitorSSEDisconnect() {
+        guard !closed else { return }
+        connection.receive(minimumIncompleteLength: 1, maximumLength: 1024) { [weak self] _, _, isComplete, error in
+            guard let self = self, !self.closed else { return }
+            if isComplete || error != nil {
+                self.cleanupAndFinish(deleteTemp: false)
+            } else {
+                self.monitorSSEDisconnect()
+            }
+        }
     }
 
     // MARK: - 导出下载接口
@@ -773,7 +835,7 @@ private final class HTTPConnectionHandler {
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>实况导入助手 · Wi-Fi 双向传输</title>
+<title>文件传输助手 · Wi-Fi 双向传输</title>
 <style>
   *{box-sizing:border-box}
   body{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,"Microsoft YaHei",sans-serif;background:#f3f5f8;margin:0;padding:24px 16px;color:#1f2937}
@@ -781,10 +843,16 @@ private final class HTTPConnectionHandler {
   .header{margin-bottom:16px}
   h1{font-size:22px;margin:0 0 6px}
   .sub{font-size:13px;color:#6b7280;margin:0}
+  .banner{display:none;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;background:#fef2f2;border:1px solid #fecaca;color:#991b1b;border-radius:12px;padding:12px 16px;margin-bottom:16px;font-size:13px;line-height:1.5}
+  .banner.show{display:flex}
+  .banner-msg{flex:1;min-width:200px;font-weight:500}
+  .banner-btn{background:#dc2626;color:#fff;border:0;border-radius:8px;padding:7px 14px;font-size:13px;font-weight:600;cursor:pointer;white-space:nowrap}
+  .banner-btn:disabled{opacity:.55;cursor:not-allowed}
   .tabs{display:flex;gap:8px;margin-bottom:16px;background:#e5e7eb;padding:4px;border-radius:12px}
   .tab{flex:1;border:0;background:transparent;padding:10px 12px;border-radius:9px;font-size:14px;font-weight:600;color:#4b5563;cursor:pointer;transition:.15s}
   .tab.active{background:#fff;color:#0a84ff;box-shadow:0 2px 6px rgba(0,0,0,.08)}
   .card{background:#fff;border-radius:16px;padding:22px;box-shadow:0 8px 26px rgba(0,0,0,.06)}
+  .card.disconnected .dl-link{opacity:.45;pointer-events:none}
   .panel{display:none}
   .panel.active{display:block}
   p.desc{font-size:14px;line-height:1.6;color:#4b5563;margin:0 0 16px}
@@ -810,8 +878,13 @@ private final class HTTPConnectionHandler {
 <body>
 <div class="wrap">
   <div class="header">
-    <h1>实况导入助手 · Wi-Fi 双向传输</h1>
+    <h1>文件传输助手 · Wi-Fi 双向传输</h1>
     <p class="sub">同一 Wi-Fi 局域网纯本地直传，传输期间请保持 iPhone 屏幕常亮并停留在 App 页面。</p>
+  </div>
+
+  <div class="banner" id="disconnectBanner">
+    <span class="banner-msg" id="disconnectMsg">手机端已关闭 Wi-Fi 无线服务，连接已断开。</span>
+    <button class="banner-btn" id="btnReconnect">重新连接</button>
   </div>
 
   <div class="tabs">
@@ -819,9 +892,9 @@ private final class HTTPConnectionHandler {
     <button class="tab" id="tabDownload">导出到电脑（手机 → 电脑）<span id="badgeCount"></span></button>
   </div>
 
-  <div class="card">
+  <div class="card" id="mainCard">
     <div class="panel active" id="panelUpload">
-      <p class="desc">支持上传<b>任意格式文件</b>（文档、音频、压缩包、图片、视频等），传完后可在 iPhone 系统「文件」→ 我的 iPhone → 实况导入助手 → WiFiInbox 中查看；若上传了配对原图与 MOV，可在手机端打开「实况照片合成模式」自动配对并合成实况。</p>
+      <p class="desc">支持上传<b>任意格式文件</b>（文档、音频、压缩包、图片、视频等），传完后可在 iPhone 系统「文件」→ 我的 iPhone → 文件传输助手 → WiFiInbox 中查看；若上传了配对原图与 MOV，可在手机端打开「实况照片合成模式」自动配对并合成实况。</p>
       <div class="btns">
         <button class="btn secondary" id="btnFolder">选择整个文件夹</button>
         <button class="btn" id="btnFiles">选择多个文件</button>
@@ -834,38 +907,31 @@ private final class HTTPConnectionHandler {
     </div>
 
     <div class="panel" id="panelDownload">
-      <p class="desc">先在 iPhone 端的「手机 → 电脑」区域选好普通文件或实况照片，然后在这里<b>一键无压缩打包下载 .zip</b>（不占手机额外空间，也不怕浏览器拦截），或点击单个文件下载。</p>
+      <p class="desc">先在 iPhone 端的「手机 → 电脑」区域选好文件或照片，然后在这里<b>一键无压缩打包下载 .zip</b>（不占手机额外空间，也不怕浏览器拦截），或点击单个文件下载。</p>
       <div class="btns">
         <a class="btn disabled" id="btnZipAll" href="/download-all.zip">一键打包下载全部 (.zip)</a>
         <button class="btn secondary" id="btnRefreshOutbox">刷新待导出列表</button>
       </div>
       <div class="status" id="outboxSummary">正在读取手机待导出列表…</div>
       <div class="outbox-list" id="outboxList">
-        <div class="empty">暂无待导出文件。请在 iPhone 端添加文件或实况照片后点击「刷新待导出列表」。</div>
+        <div class="empty">暂无待导出文件。请在 iPhone 端添加文件或照片后点击「刷新待导出列表」。</div>
       </div>
     </div>
   </div>
 </div>
 
 <script>
+const mainCard = document.getElementById('mainCard');
+const disconnectBanner = document.getElementById('disconnectBanner');
+const disconnectMsg = document.getElementById('disconnectMsg');
+const btnReconnect = document.getElementById('btnReconnect');
+
 const tabUpload = document.getElementById('tabUpload');
 const tabDownload = document.getElementById('tabDownload');
 const panelUpload = document.getElementById('panelUpload');
 const panelDownload = document.getElementById('panelDownload');
 const badgeCount = document.getElementById('badgeCount');
 
-function switchTab(which) {
-  const isUp = which === 'upload';
-  tabUpload.classList.toggle('active', isUp);
-  tabDownload.classList.toggle('active', !isUp);
-  panelUpload.classList.toggle('active', isUp);
-  panelDownload.classList.toggle('active', !isUp);
-  if (!isUp) refreshOutbox(false);
-}
-tabUpload.onclick = () => switchTab('upload');
-tabDownload.onclick = () => switchTab('download');
-
-// --- 上传逻辑（电脑 -> 手机，支持任意格式）---
 const btnFolder = document.getElementById('btnFolder');
 const btnFiles = document.getElementById('btnFiles');
 const inputFolder = document.getElementById('inputFolder');
@@ -874,11 +940,128 @@ const statusEl = document.getElementById('status');
 const bar = document.getElementById('bar');
 const logEl = document.getElementById('log');
 
+const btnZipAll = document.getElementById('btnZipAll');
+const btnRefreshOutbox = document.getElementById('btnRefreshOutbox');
+const outboxSummary = document.getElementById('outboxSummary');
+const outboxList = document.getElementById('outboxList');
+
+let isDisconnected = false;
+let isUploading = false;
+let outboxHasFiles = false;
+let sse = null;
+let pageUnloading = false;
+
+window.addEventListener('beforeunload', () => {
+  pageUnloading = true;
+  if (sse) {
+    sse.close();
+    sse = null;
+  }
+});
+
+function setDisconnectedState(disconnected, message) {
+  isDisconnected = disconnected;
+  if (disconnected) {
+    disconnectMsg.textContent = message || '手机端已关闭 Wi-Fi 无线服务，连接已断开。';
+    disconnectBanner.classList.add('show');
+    mainCard.classList.add('disconnected');
+    btnFolder.disabled = true;
+    btnFiles.disabled = true;
+    btnRefreshOutbox.disabled = true;
+    btnZipAll.classList.add('disabled');
+  } else {
+    disconnectBanner.classList.remove('show');
+    mainCard.classList.remove('disconnected');
+    if (!isUploading) {
+      btnFolder.disabled = false;
+      btnFiles.disabled = false;
+    }
+    btnRefreshOutbox.disabled = false;
+    if (outboxHasFiles) {
+      btnZipAll.classList.remove('disabled');
+    }
+  }
+}
+
+function connectSSE() {
+  if (typeof EventSource === 'undefined') return;
+  if (sse) {
+    sse.close();
+    sse = null;
+  }
+  const source = new EventSource('/api/events');
+  sse = source;
+
+  source.addEventListener('connected', () => {
+    setDisconnectedState(false);
+  });
+
+  source.addEventListener('shutdown', () => {
+    source.close();
+    if (sse === source) sse = null;
+    setDisconnectedState(
+      true,
+      '手机端已关闭 Wi-Fi 无线服务，连接已断开。如需继续传输，请在 iPhone 重新开启开关后点击「重新连接」。'
+    );
+  });
+
+  source.onerror = () => {
+    if (pageUnloading) return;
+    source.close();
+    if (sse === source) sse = null;
+    if (!isDisconnected) {
+      setDisconnectedState(
+        true,
+        '与手机端的连接已断开（可能已关闭服务、锁屏或切到后台）。请确认 iPhone 处于服务开启状态后点击「重新连接」。'
+      );
+    }
+  };
+}
+
+btnReconnect.onclick = async () => {
+  btnReconnect.disabled = true;
+  btnReconnect.textContent = '正在重连…';
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 2500);
+  try {
+    const res = await fetch('/api/outbox', { cache: 'no-store', signal: controller.signal });
+    clearTimeout(timer);
+    if (!res.ok) throw new Error('HTTP ' + res.status);
+    const data = await res.json();
+    setDisconnectedState(false);
+    renderOutboxData(data, false);
+    connectSSE();
+  } catch (_) {
+    clearTimeout(timer);
+    setDisconnectedState(
+      true,
+      '手机端 Wi-Fi 无线服务仍未开启，请先在 iPhone 打开「开启 Wi-Fi 无线服务」开关后再点击「重新连接」。'
+    );
+  } finally {
+    btnReconnect.disabled = false;
+    btnReconnect.textContent = '重新连接';
+  }
+};
+
+function switchTab(which) {
+  const isUp = which === 'upload';
+  tabUpload.classList.toggle('active', isUp);
+  tabDownload.classList.toggle('active', !isUp);
+  panelUpload.classList.toggle('active', isUp);
+  panelDownload.classList.toggle('active', !isUp);
+  if (!isUp && !isDisconnected) refreshOutbox(false);
+}
+tabUpload.onclick = () => switchTab('upload');
+tabDownload.onclick = () => switchTab('download');
+
+// --- 上传逻辑（电脑 -> 手机，支持任意格式）---
 btnFolder.onclick = () => {
+  if (isDisconnected) return;
   inputFolder.value = '';
   inputFolder.click();
 };
 btnFiles.onclick = () => {
+  if (isDisconnected) return;
   inputFiles.value = '';
   inputFiles.click();
 };
@@ -901,6 +1084,7 @@ async function uploadList(allFiles) {
     return;
   }
 
+  isUploading = true;
   btnFolder.disabled = true;
   btnFiles.disabled = true;
   bar.style.display = 'block';
@@ -934,18 +1118,16 @@ async function uploadList(allFiles) {
     logEl.scrollTop = logEl.scrollHeight;
   }
 
+  isUploading = false;
   const extra = skipped > 0 ? `（已跳过 ${skipped} 个隐藏文件）` : '';
   statusEl.innerHTML = `<span class="${fail ? 'err' : 'ok'}">上传结束：成功 ${ok} 个，失败 ${fail} 个</span>${extra}<br>文件已存入 iPhone 本机接收箱（可在手机端点击「查看已接收文件」跳转「文件」查看，或打开「实况照片合成模式」合成实况）。`;
-  btnFolder.disabled = false;
-  btnFiles.disabled = false;
+  if (!isDisconnected) {
+    btnFolder.disabled = false;
+    btnFiles.disabled = false;
+  }
 }
 
 // --- 导出下载逻辑（手机 -> 电脑）---
-const btnZipAll = document.getElementById('btnZipAll');
-const btnRefreshOutbox = document.getElementById('btnRefreshOutbox');
-const outboxSummary = document.getElementById('outboxSummary');
-const outboxList = document.getElementById('outboxList');
-
 btnRefreshOutbox.onclick = () => refreshOutbox(false);
 
 function formatSize(bytes) {
@@ -963,46 +1145,54 @@ function escapeHTML(str) {
     .replace(/"/g, '&quot;');
 }
 
+function renderOutboxData(data, autoFocusIfReady) {
+  const files = data.files || [];
+  const totalBytes = data.totalBytes || 0;
+  const livePairs = data.livePairs || 0;
+
+  outboxHasFiles = files.length > 0;
+  badgeCount.textContent = files.length > 0 ? ` (${files.length})` : '';
+
+  if (files.length === 0) {
+    btnZipAll.classList.add('disabled');
+    outboxSummary.textContent = '当前待导出区为空。请先在 iPhone 端选择文件或照片，再点「刷新待导出列表」。';
+    outboxList.innerHTML = '<div class="empty">暂无待导出文件。</div>';
+    return;
+  }
+
+  if (!isDisconnected) {
+    btnZipAll.classList.remove('disabled');
+  }
+  const pairHint = livePairs > 0 ? `，其中包含 <b>${livePairs} 组</b>同名实况原片双文件` : '';
+  outboxSummary.innerHTML = `<span class="ok">已就绪：共 ${files.length} 个文件（约 ${formatSize(totalBytes)}）</span>${pairHint}。`;
+
+  outboxList.innerHTML = files.map(item => {
+    const dlUrl = `/download?path=${encodeURIComponent(item.path)}`;
+    return `<div class="row">
+      <span class="row-name" title="${escapeHTML(item.path)}">${escapeHTML(item.path)}</span>
+      <span class="row-size">${formatSize(item.size)}</span>
+      <a class="dl-link" href="${dlUrl}">下载</a>
+    </div>`;
+  }).join('');
+
+  if (autoFocusIfReady) {
+    switchTab('download');
+  }
+}
+
 async function refreshOutbox(autoFocusIfReady) {
   outboxSummary.textContent = '正在读取手机待导出列表…';
   try {
     const res = await fetch('/api/outbox', { cache: 'no-store' });
     if (!res.ok) throw new Error('HTTP ' + res.status);
     const data = await res.json();
-    const files = data.files || [];
-    const totalBytes = data.totalBytes || 0;
-    const livePairs = data.livePairs || 0;
-
-    badgeCount.textContent = files.length > 0 ? ` (${files.length})` : '';
-
-    if (files.length === 0) {
-      btnZipAll.classList.add('disabled');
-      outboxSummary.textContent = '当前待导出区为空。请先在 iPhone 端选择文件或实况照片，再点「刷新待导出列表」。';
-      outboxList.innerHTML = '<div class="empty">暂无待导出文件。</div>';
-      return;
-    }
-
-    btnZipAll.classList.remove('disabled');
-    const pairHint = livePairs > 0 ? `，其中包含 <b>${livePairs} 组</b>同名实况原片双文件` : '';
-    outboxSummary.innerHTML = `<span class="ok">已就绪：共 ${files.length} 个文件（约 ${formatSize(totalBytes)}）</span>${pairHint}。`;
-
-    outboxList.innerHTML = files.map(item => {
-      const dlUrl = `/download?path=${encodeURIComponent(item.path)}`;
-      return `<div class="row">
-        <span class="row-name" title="${escapeHTML(item.path)}">${escapeHTML(item.path)}</span>
-        <span class="row-size">${formatSize(item.size)}</span>
-        <a class="dl-link" href="${dlUrl}">下载</a>
-      </div>`;
-    }).join('');
-
-    if (autoFocusIfReady) {
-      switchTab('download');
-    }
+    renderOutboxData(data, autoFocusIfReady);
   } catch (e) {
     outboxSummary.innerHTML = `<span class="err">读取待导出列表失败（${escapeHTML(e.message)}），请确认 iPhone 保持亮屏且处于同一 Wi-Fi。</span>`;
   }
 }
 
+connectSSE();
 refreshOutbox(true);
 </script>
 </body>

@@ -88,7 +88,7 @@ struct ContentView: View {
                 exportSection
                 maintenanceSection
             }
-            .navigationTitle("实况导入助手")
+            .navigationTitle("文件传输助手")
             .sheet(isPresented: $showPhotoPicker) {
                 PhotoLibraryPicker(isPresented: $showPhotoPicker) { localIdentifiers in
                     handlePickedPhotoIdentifiers(localIdentifiers)
@@ -168,7 +168,7 @@ struct ContentView: View {
                     }
                 }
             )) {
-                Label("开启 Wi-Fi 无线服务（收发共用）", systemImage: "wifi")
+                Label("开启 Wi-Fi 无线服务", systemImage: "wifi")
             }
             .disabled(isImporting)
 
@@ -222,7 +222,7 @@ struct ContentView: View {
         } header: {
             Text("Wi-Fi 无线传输（电脑 ↔ 手机）")
         } footer: {
-            Text("手机和 Windows 连同一个 Wi-Fi，开启开关后在电脑 Chrome/Edge 打开上方网址，即可双向互传任意文件，或打包下载手机导出的实况原片。")
+            Text("手机和 Windows 连同一个 Wi-Fi，开启开关后在电脑 Chrome/Edge 打开上方网址，即可双向互传任意文件，或打包下载手机导出的文件与照片。")
         }
     }
 
@@ -436,7 +436,7 @@ struct ContentView: View {
                 requestPhotosAndOpenPicker()
             } label: {
                 HStack {
-                    Label("从「照片」中导出实况照片", systemImage: "livephoto")
+                    Label("从「照片」中导出照片", systemImage: "livephoto")
                     Spacer()
                 }
                 .contentShape(Rectangle())
@@ -519,7 +519,7 @@ struct ContentView: View {
         } header: {
             Text("手机 → 电脑：无线导出到电脑")
         } footer: {
-            Text("支持从「文件」选择任意文件，或从「照片」自动提取未修改的实况原图（HEIC/JPG）与同名原视频（MOV）放入待导出区；开启顶部 Wi-Fi 开关后在电脑浏览器切换到「导出到电脑」即可单文件下载或一键无压缩打包 ZIP 下载。")
+            Text("支持从「文件」选择任意文件，或从「照片」导出原图、视频及实况双文件（HEIC/JPG + 同名 MOV）放入待导出区；开启顶部 Wi-Fi 开关后在电脑浏览器切换到「导出到电脑」即可单文件下载或一键无压缩打包 ZIP 下载。")
         }
     }
 
@@ -583,7 +583,7 @@ struct ContentView: View {
         inboxJumpHint = nil
         let inboxURL = LivePhotoEngine.wifiInboxDirectory
         guard let targetURL = filesAppURL(for: inboxURL) else {
-            inboxJumpHint = "请手动打开系统「文件」→ 我的 iPhone → 实况导入助手 → WiFiInbox 查看。"
+            inboxJumpHint = "请手动打开系统「文件」→ 我的 iPhone → 文件传输助手 → WiFiInbox 查看。"
             return
         }
 
@@ -594,13 +594,13 @@ struct ContentView: View {
                 UIApplication.shared.open(fallbackURL, options: [:]) { fallbackSuccess in
                     if !fallbackSuccess {
                         Task { @MainActor in
-                            self.inboxJumpHint = "当前系统未能自动跳转，请手动打开系统「文件」→ 我的 iPhone → 实况导入助手 → WiFiInbox 查看。"
+                            self.inboxJumpHint = "当前系统未能自动跳转，请手动打开系统「文件」→ 我的 iPhone → 文件传输助手 → WiFiInbox 查看。"
                         }
                     }
                 }
             } else {
                 Task { @MainActor in
-                    self.inboxJumpHint = "当前系统未能自动跳转，请手动打开系统「文件」→ 我的 iPhone → 实况导入助手 → WiFiInbox 查看。"
+                    self.inboxJumpHint = "当前系统未能自动跳转，请手动打开系统「文件」→ 我的 iPhone → 文件传输助手 → WiFiInbox 查看。"
                 }
             }
         }
@@ -724,7 +724,7 @@ struct ContentView: View {
             let allowed = await LivePhotoEngine.requestAddOnlyPermission()
             guard allowed else {
                 isImporting = false
-                statusMessage = "未获得“添加照片”权限。请到系统设置 → 实况导入助手 → 照片 中允许“仅添加照片”或“完全访问”。"
+                statusMessage = "未获得“添加照片”权限。请到系统设置 → 文件传输助手 → 照片 中允许“仅添加照片”或“完全访问”。"
                 return
             }
 
@@ -774,7 +774,7 @@ struct ContentView: View {
             case .authorized, .limited:
                 showPhotoPicker = true
             default:
-                exportStatusMessage = "未获得读取相册权限。请到系统设置 → 实况导入助手 → 照片 中开启“完全访问”（仅读取，不会删除原片）。"
+                exportStatusMessage = "未获得读取相册权限。请到系统设置 → 文件传输助手 → 照片 中开启“完全访问”（仅读取，不会删除原片）。"
             }
         }
     }
