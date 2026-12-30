@@ -77,6 +77,7 @@ struct ContentView: View {
     var body: some View {
         NavigationStack {
             List {
+                appHeaderSection
                 wifiSection
                 receiveAndLiveModeSection
                 if livePhotoModeEnabled {
@@ -154,7 +155,60 @@ struct ContentView: View {
         }
     }
 
-    // MARK: - 顶部：Wi-Fi 双向无线服务
+    // MARK: - 顶部：App 标题区（图标左边缘与下方功能卡片外边框左对齐）
+
+    private var appHeaderSection: some View {
+        Section {
+            HStack(alignment: .center, spacing: 12) {
+                ZStack {
+                    RoundedRectangle(cornerRadius: 11, style: .continuous)
+                        .fill(
+                            LinearGradient(
+                                colors: [
+                                    Color(red: 0.08, green: 0.56, blue: 1.0),
+                                    Color(red: 0.02, green: 0.40, blue: 0.90)
+                                ],
+                                startPoint: .topLeading,
+                                endPoint: .bottomTrailing
+                            )
+                        )
+                    ZStack {
+                        Image(systemName: "folder.fill")
+                            .font(.system(size: 22, weight: .regular))
+                            .foregroundColor(.white)
+                        Image(systemName: "arrow.right")
+                            .font(.system(size: 10.5, weight: .heavy))
+                            .foregroundColor(Color(red: 0.04, green: 0.46, blue: 0.94))
+                            .offset(y: 1.5)
+                    }
+                }
+                .frame(width: 40, height: 40)
+                .shadow(color: Color.blue.opacity(0.22), radius: 4, x: 0, y: 2)
+
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("文件传输助手")
+                        .font(.system(size: 22, weight: .bold))
+                        .foregroundColor(.primary)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.85)
+                    Text("局域网直传 · 支持实况原片")
+                        .font(.caption)
+                        .foregroundColor(.secondary)
+                        .lineLimit(1)
+                }
+
+                Spacer(minLength: 0)
+            }
+            .padding(.top, 4)
+            .listRowInsets(EdgeInsets(top: 6, leading: 0, bottom: 0, trailing: 0))
+            .listRowBackground(Color.clear)
+            .listRowSeparator(.hidden)
+            .accessibilityElement(children: .combine)
+            .accessibilityAddTraits(.isHeader)
+        }
+    }
+
+    // MARK: - Wi-Fi 双向无线服务
 
     private var wifiSection: some View {
         Section {
@@ -220,54 +274,8 @@ struct ContentView: View {
                     .foregroundColor(.red)
             }
         } header: {
-            VStack(alignment: .leading, spacing: 16) {
-                HStack(alignment: .center, spacing: 12) {
-                    ZStack {
-                        RoundedRectangle(cornerRadius: 11, style: .continuous)
-                            .fill(
-                                LinearGradient(
-                                    colors: [
-                                        Color(red: 0.08, green: 0.56, blue: 1.0),
-                                        Color(red: 0.02, green: 0.40, blue: 0.90)
-                                    ],
-                                    startPoint: .topLeading,
-                                    endPoint: .bottomTrailing
-                                )
-                            )
-                        Image(systemName: "wifi")
-                            .font(.system(size: 18, weight: .semibold))
-                            .foregroundColor(.white)
-                    }
-                    .frame(width: 40, height: 40)
-                    .shadow(color: Color.blue.opacity(0.22), radius: 4, x: 0, y: 2)
-
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("文件传输助手")
-                            .font(.system(size: 22, weight: .bold))
-                            .foregroundColor(.primary)
-                            .lineLimit(1)
-                            .minimumScaleFactor(0.85)
-                        Text("局域网直传 · 支持实况原片")
-                            .font(.caption)
-                            .foregroundColor(.secondary)
-                            .lineLimit(1)
-                    }
-
-                    Spacer(minLength: 8)
-
-                    Circle()
-                        .fill(wifiServer.isRunning ? Color.green : Color(.systemGray3))
-                        .frame(width: 9, height: 9)
-                        .accessibilityLabel(wifiServer.isRunning ? "Wi-Fi 无线服务运行中" : "Wi-Fi 无线服务未开启")
-                }
-                .padding(.top, 8)
-                .padding(.bottom, 2)
-                .accessibilityElement(children: .combine)
-                .accessibilityAddTraits(.isHeader)
-
-                Text("Wi-Fi 无线传输（双向）")
-            }
-            .textCase(nil)
+            Text("Wi-Fi 无线传输（双向）")
+                .textCase(nil)
         } footer: {
             Text("手机和 Windows 连同一个 Wi-Fi，开启开关后在电脑 Chrome/Edge 打开上方网址，即可双向互传任意文件，或下载手机导出的文件与照片。")
         }

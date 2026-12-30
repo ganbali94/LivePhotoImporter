@@ -855,27 +855,27 @@ private final class HTTPConnectionHandler {
   .card.disconnected .dl-link{opacity:.45;pointer-events:none}
   .panel{display:none}
   .panel.active{display:block}
-  p.desc{font-size:14px;line-height:1.6;color:#4b5563;margin:0 0 16px}
+  p.desc{font-size:14px;line-height:1.65;color:#4b5563;margin:0 0 16px}
   .btns{display:flex;gap:10px;flex-wrap:wrap;margin-bottom:12px;align-items:center}
   button.btn,a.btn{display:inline-flex;align-items:center;justify-content:center;gap:6px;min-height:42px;padding:0 18px;border:0;border-radius:10px;font-size:14px;font-weight:600;cursor:pointer;text-decoration:none;background:#0a84ff;color:#fff;transition:background-color .15s,opacity .15s;white-space:nowrap}
   button.btn:hover:not(:disabled),a.btn:hover:not(.disabled){background:#006fe6}
   button.btn.secondary,a.btn.secondary{background:#e5e7eb;color:#111827}
   button.btn.secondary:hover:not(:disabled),a.btn.secondary:hover:not(.disabled){background:#d1d5db}
-  button.btn.teal,a.btn.teal{background:#0f766e;color:#fff}
-  button.btn.teal:hover:not(:disabled),a.btn.teal:hover:not(.disabled){background:#115e59}
-  button.btn.indigo,a.btn.indigo{background:#525bd6;color:#fff}
-  button.btn.indigo:hover:not(:disabled),a.btn.indigo:hover:not(.disabled){background:#4338ca}
-  button.btn.cyan,a.btn.cyan{background:#0284c7;color:#fff}
-  button.btn.cyan:hover:not(:disabled),a.btn.cyan:hover:not(.disabled){background:#0369a1}
+  button.btn.emerald,a.btn.emerald{background:#14a874;color:#fff}
+  button.btn.emerald:hover:not(:disabled),a.btn.emerald:hover:not(.disabled){background:#0f8f62}
+  button.btn.indigo,a.btn.indigo{background:#5b67e6;color:#fff}
+  button.btn.indigo:hover:not(:disabled),a.btn.indigo:hover:not(.disabled){background:#4a55d4}
+  button.btn.cyan,a.btn.cyan{background:#0ea5e9;color:#fff}
+  button.btn.cyan:hover:not(:disabled),a.btn.cyan:hover:not(.disabled){background:#0284c7}
   button.btn.danger,a.btn.danger{background:#dc2626;color:#fff}
   button.btn.danger:hover:not(:disabled),a.btn.danger:hover:not(.disabled){background:#b91c1c}
   button.btn.small{min-height:30px;padding:0 11px;font-size:12px;border-radius:7px;background:#eef2f7;color:#1f2937;border:1px solid #d1d5db}
   button.btn.small:hover:not(:disabled){background:#e2e8f0}
   button.btn:disabled,a.btn.disabled{opacity:.42;pointer-events:none;cursor:not-allowed}
-  .dl-hint{font-size:12px;line-height:1.55;color:#6b7280;margin:0 0 14px}
-  .status{background:#f9fafb;border:1px solid #e5e7eb;border-radius:10px;padding:13px 14px;font-size:13px;line-height:1.65;min-height:46px}
-  progress{width:100%;height:10px;margin-top:12px;display:none}
-  .log{margin-top:12px;font-size:12px;color:#6b7280;max-height:220px;overflow-y:auto;white-space:pre-line}
+  .dl-hint{font-size:12.5px;line-height:1.55;color:#64748b;margin:0 0 14px}
+  .status{background:#f9fafb;border:1px solid #e5e7eb;border-radius:10px;padding:12px 14px;font-size:13px;line-height:1.6;min-height:44px}
+  progress{width:100%;height:10px;margin-top:10px;display:none}
+  .log{margin-top:10px;font-size:12px;color:#6b7280;max-height:220px;overflow-y:auto;white-space:pre-line}
   .ok{color:#059669;font-weight:600}
   .err{color:#dc2626}
   .outbox-list{margin-top:14px;border:1px solid #e5e7eb;border-radius:10px;overflow:hidden;max-height:420px;overflow-y:auto}
@@ -895,7 +895,6 @@ private final class HTTPConnectionHandler {
   .code-line{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-top:5px}
   code.inline{background:#fff;border:1px solid #cbd5e1;color:#0f172a;padding:4px 8px;border-radius:6px;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:12px;word-break:break-all}
   .copy-group{display:inline-flex;align-items:center;gap:6px;flex-wrap:wrap}
-  .adv-note{margin:10px 0 0;color:#64748b;font-size:12px}
 </style>
 </head>
 <body>
@@ -917,7 +916,7 @@ private final class HTTPConnectionHandler {
 
   <div class="card" id="mainCard">
     <div class="panel active" id="panelUpload">
-      <p class="desc">支持上传<b>任意格式文件</b>（文档、音频、压缩包、图片、视频等），传完后可在 iPhone 系统「文件」→ 我的 iPhone → 文件传输助手 → WiFiInbox 中查看；若上传了配对原图与 MOV，可在手机端打开「实况照片合成模式」自动配对并合成实况。</p>
+      <p class="desc">支持上传<b>任意格式文件</b>（文档、音频、压缩包、图片、视频等），可在 iPhone「文件」→ 我的 iPhone → 文件传输助手 → WiFiInbox 中查看；上传配对原图与 MOV 后，打开「实况照片合成模式」即可合成实况。</p>
       <div class="btns">
         <button class="btn secondary" id="btnFolder">选择整个文件夹</button>
         <button class="btn" id="btnFiles">选择多个文件</button>
@@ -930,15 +929,15 @@ private final class HTTPConnectionHandler {
     </div>
 
     <div class="panel" id="panelDownload">
-      <p class="desc">先在 iPhone 端的「手机 → 电脑」区域选好文件或照片，然后在这里<b>直接逐个下载</b>（免解压）、<b>打包下载 .zip</b>，或点击列表中单个文件下载。</p>
+      <p class="desc">在 iPhone「手机 → 电脑」选好文件或照片后，可在此<b>打包下载 .zip</b>、<b>直接逐个下载</b>，或单文件下载。</p>
       <div class="btns">
+        <a class="btn emerald disabled" id="btnZipAll" href="/download-all.zip">打包下载全部 (.zip)</a>
         <button class="btn" id="btnDirectBatch" disabled>直接逐个下载</button>
         <button class="btn cyan" id="btnDownloadDir" style="display:none" disabled>选目录下载</button>
-        <a class="btn teal disabled" id="btnZipAll" href="/download-all.zip">打包下载全部 (.zip)</a>
         <button class="btn indigo" id="btnRefreshOutbox">刷新待导出列表</button>
         <button class="btn danger" id="btnCancelDownload" style="display:none">取消下载</button>
       </div>
-      <p class="dl-hint">提示：一次下载多个文件时，若浏览器地址栏弹出「允许下载多个文件」，点击「允许」即可直接存入默认「下载」目录（无需解压缩）。</p>
+      <p class="dl-hint">提示：直接逐个下载时，若地址栏弹出「允许下载多个文件」，点「允许」即可免解压存入默认「下载」目录。</p>
 
       <div class="status" id="outboxSummary">正在读取手机待导出列表…</div>
       <progress id="outboxBar" value="0" max="100"></progress>
@@ -1298,7 +1297,7 @@ btnCancelDownload.onclick = () => {
   }
 };
 
-// 主下载方式：免解压逐个直接下载到浏览器默认「下载」目录
+// 免解压逐个直接下载到浏览器默认「下载」目录
 btnDirectBatch.onclick = async () => {
   if (isDisconnected || isBatchDownloading || outboxFilesData.length === 0) return;
 
@@ -1340,7 +1339,8 @@ btnDirectBatch.onclick = async () => {
   }
 
   isBatchDownloading = false;
-  outboxSummary.innerHTML = `<span class="ok">已向浏览器发送 ${triggered} 个文件的下载请求</span>（若地址栏提示「允许下载多个文件」，点「允许」即可直接存入默认「下载」目录，无需解压）。`;
+  const cancelNote = cancelBatchFlag ? '（已中途停止）' : '';
+  outboxSummary.innerHTML = `<span class="ok">已向浏览器发送 ${triggered} 个文件的下载请求${cancelNote}。</span>`;
   syncDownloadButtons();
 };
 
@@ -1479,7 +1479,7 @@ btnDownloadDir.onclick = async () => {
   currentDownloadController = null;
   const folderLabel = rootDir.name ? `「${escapeHTML(rootDir.name)}」` : '所选目录';
   const cancelNote = cancelBatchFlag ? '（已中途取消）' : '';
-  outboxSummary.innerHTML = `<span class="${fail ? 'err' : 'ok'}">下载结束${cancelNote}：成功 ${ok} 个，失败 ${fail} 个</span>，已直接保存至 ${folderLabel}（无需解压缩）。`;
+  outboxSummary.innerHTML = `<span class="${fail ? 'err' : 'ok'}">下载结束${cancelNote}：成功 ${ok} 个，失败 ${fail} 个</span>，已直接保存至 ${folderLabel}。`;
   syncDownloadButtons();
 };
 
