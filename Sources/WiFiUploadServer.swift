@@ -846,7 +846,7 @@ private final class HTTPConnectionHandler {
   .banner{display:none;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;background:#fef2f2;border:1px solid #fecaca;color:#991b1b;border-radius:12px;padding:12px 16px;margin-bottom:16px;font-size:13px;line-height:1.5}
   .banner.show{display:flex}
   .banner-msg{flex:1;min-width:200px;font-weight:500}
-  .banner-btn{background:#dc2626;color:#fff;border:0;border-radius:8px;padding:7px 14px;font-size:13px;font-weight:600;cursor:pointer;white-space:nowrap}
+  .banner-btn{background:#dc2626;color:#fff;border:0;border-radius:8px;padding:8px 14px;font-size:13px;font-weight:600;cursor:pointer;white-space:nowrap}
   .banner-btn:disabled{opacity:.55;cursor:not-allowed}
   .tabs{display:flex;gap:8px;margin-bottom:16px;background:#e5e7eb;padding:4px;border-radius:12px}
   .tab{flex:1;border:0;background:transparent;padding:10px 12px;border-radius:9px;font-size:14px;font-weight:600;color:#4b5563;cursor:pointer;transition:.15s}
@@ -856,25 +856,28 @@ private final class HTTPConnectionHandler {
   .panel{display:none}
   .panel.active{display:block}
   p.desc{font-size:14px;line-height:1.6;color:#4b5563;margin:0 0 16px}
-  .btns{display:flex;gap:10px;flex-wrap:wrap;margin-bottom:14px}
-  button.btn,a.btn{display:inline-flex;align-items:center;justify-content:center;gap:6px;background:#0a84ff;color:#fff;border:0;border-radius:10px;padding:10px 16px;font-size:14px;font-weight:600;cursor:pointer;text-decoration:none}
+  .btns{display:flex;gap:10px;flex-wrap:wrap;margin-bottom:12px;align-items:center}
+  button.btn,a.btn{display:inline-flex;align-items:center;justify-content:center;gap:6px;min-height:42px;padding:0 18px;border:0;border-radius:10px;font-size:14px;font-weight:600;cursor:pointer;text-decoration:none;background:#0a84ff;color:#fff;transition:background-color .15s,opacity .15s;white-space:nowrap}
+  button.btn:hover:not(:disabled),a.btn:hover:not(.disabled){background:#006fe6}
   button.btn.secondary,a.btn.secondary{background:#e5e7eb;color:#111827}
-  button.btn.danger,a.btn.danger{background:#fee2e2;color:#b91c1c}
-  button.btn.small{padding:6px 12px;font-size:12px;border-radius:8px}
-  button.btn:disabled,a.btn.disabled{opacity:.45;pointer-events:none;cursor:not-allowed}
+  button.btn.secondary:hover:not(:disabled),a.btn.secondary:hover:not(.disabled){background:#d1d5db}
+  button.btn.teal,a.btn.teal{background:#0f766e;color:#fff}
+  button.btn.teal:hover:not(:disabled),a.btn.teal:hover:not(.disabled){background:#115e59}
+  button.btn.indigo,a.btn.indigo{background:#525bd6;color:#fff}
+  button.btn.indigo:hover:not(:disabled),a.btn.indigo:hover:not(.disabled){background:#4338ca}
+  button.btn.cyan,a.btn.cyan{background:#0284c7;color:#fff}
+  button.btn.cyan:hover:not(:disabled),a.btn.cyan:hover:not(.disabled){background:#0369a1}
+  button.btn.danger,a.btn.danger{background:#dc2626;color:#fff}
+  button.btn.danger:hover:not(:disabled),a.btn.danger:hover:not(.disabled){background:#b91c1c}
+  button.btn.small{min-height:30px;padding:0 11px;font-size:12px;border-radius:7px;background:#eef2f7;color:#1f2937;border:1px solid #d1d5db}
+  button.btn.small:hover:not(:disabled){background:#e2e8f0}
+  button.btn:disabled,a.btn.disabled{opacity:.42;pointer-events:none;cursor:not-allowed}
+  .dl-hint{font-size:12px;line-height:1.55;color:#6b7280;margin:0 0 14px}
   .status{background:#f9fafb;border:1px solid #e5e7eb;border-radius:10px;padding:13px 14px;font-size:13px;line-height:1.65;min-height:46px}
   progress{width:100%;height:10px;margin-top:12px;display:none}
   .log{margin-top:12px;font-size:12px;color:#6b7280;max-height:220px;overflow-y:auto;white-space:pre-line}
   .ok{color:#059669;font-weight:600}
   .err{color:#dc2626}
-  .warn-box{display:none;margin:0 0 14px;background:#fffbeb;border:1px solid #fde68a;border-radius:12px;padding:14px 16px;font-size:13px;line-height:1.65;color:#78350f}
-  .warn-box.show{display:block}
-  .warn-title{font-weight:700;margin:0 0 6px;color:#92400e;display:flex;align-items:center;justify-content:space-between;gap:8px}
-  .warn-close{background:transparent;border:0;color:#92400e;font-size:16px;line-height:1;cursor:pointer;padding:2px 6px}
-  .warn-actions{display:flex;gap:8px;flex-wrap:wrap;margin:10px 0 8px}
-  .code-row{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin:6px 0}
-  code.inline{background:#fef3c7;border:1px solid #fcd34d;color:#78350f;padding:2px 7px;border-radius:6px;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:12px;word-break:break-all}
-  .note{font-size:12px;color:#92400e;margin:6px 0 0}
   .outbox-list{margin-top:14px;border:1px solid #e5e7eb;border-radius:10px;overflow:hidden;max-height:420px;overflow-y:auto}
   .row{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:10px 14px;border-bottom:1px solid #f0f2f5;font-size:13px}
   .row:last-child{border-bottom:0}
@@ -883,6 +886,16 @@ private final class HTTPConnectionHandler {
   .dl-link{background:#eef6ff;color:#0a84ff;padding:5px 11px;border-radius:7px;font-size:12px;font-weight:600;text-decoration:none;white-space:nowrap}
   .dl-link:hover{background:#dbeafe}
   .empty{padding:26px 16px;text-align:center;color:#6b7280;font-size:13px}
+  details.adv{margin-top:16px;border-top:1px solid #e5e7eb;padding-top:12px;font-size:12px;color:#4b5563}
+  details.adv summary{cursor:pointer;color:#6b7280;font-weight:500;user-select:none;list-style-position:inside;padding:2px 0}
+  details.adv summary:hover{color:#1f2937}
+  .adv-body{margin-top:10px;background:#f8fafc;border:1px solid #e2e8f0;border-radius:10px;padding:14px 16px;line-height:1.65}
+  .adv-intro{margin:0 0 10px;color:#475569}
+  .adv-steps{margin:0;padding-left:18px;display:flex;flex-direction:column;gap:10px}
+  .code-line{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-top:5px}
+  code.inline{background:#fff;border:1px solid #cbd5e1;color:#0f172a;padding:4px 8px;border-radius:6px;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:12px;word-break:break-all}
+  .copy-group{display:inline-flex;align-items:center;gap:6px;flex-wrap:wrap}
+  .adv-note{margin:10px 0 0;color:#64748b;font-size:12px}
 </style>
 </head>
 <body>
@@ -917,37 +930,15 @@ private final class HTTPConnectionHandler {
     </div>
 
     <div class="panel" id="panelDownload">
-      <p class="desc">先在 iPhone 端的「手机 → 电脑」区域选好文件或照片，然后在这里<b>一键下载到目录</b>（免解压缩）、<b>打包下载 .zip</b>，或点击单个文件下载。</p>
+      <p class="desc">先在 iPhone 端的「手机 → 电脑」区域选好文件或照片，然后在这里<b>直接逐个下载</b>（免解压）、<b>打包下载 .zip</b>，或点击列表中单个文件下载。</p>
       <div class="btns">
-        <button class="btn" id="btnDownloadDir" disabled>一键下载到目录</button>
-        <a class="btn secondary disabled" id="btnZipAll" href="/download-all.zip">打包下载全部 (.zip)</a>
-        <button class="btn secondary" id="btnRefreshOutbox">刷新待导出列表</button>
+        <button class="btn" id="btnDirectBatch" disabled>直接逐个下载</button>
+        <button class="btn cyan" id="btnDownloadDir" style="display:none" disabled>选目录下载</button>
+        <a class="btn teal disabled" id="btnZipAll" href="/download-all.zip">打包下载全部 (.zip)</a>
+        <button class="btn indigo" id="btnRefreshOutbox">刷新待导出列表</button>
         <button class="btn danger" id="btnCancelDownload" style="display:none">取消下载</button>
       </div>
-
-      <div class="warn-box" id="dirTipBox">
-        <div class="warn-title">
-          <span>浏览器安全限制：当前局域网 http:// 默认不支持弹出「选保存目录」窗口</span>
-          <button class="warn-close" id="btnCloseTip" title="收起提示">×</button>
-        </div>
-        <div>Chrome / Edge 仅在安全上下文（或手动添加信任地址）下开放选择本地目录接口。你可以二选一免解压下载：</div>
-        <div class="warn-actions">
-          <button class="btn small" id="btnDirectBatch">直接逐个下载到默认「下载」目录（零设置）</button>
-        </div>
-        <div style="margin-top:8px"><b>或者一次性解锁「弹出窗口选任意目录」</b>（仅需设置一次）：</div>
-        <div class="code-row">
-          <span>1. 打开：</span>
-          <code class="inline">edge://flags/#unsafely-treat-insecure-origin-as-secure</code>
-          <button class="btn secondary small" id="btnCopyEdgeFlag">复制 Edge 地址</button>
-          <button class="btn secondary small" id="btnCopyChromeFlag">复制 Chrome 地址</button>
-        </div>
-        <div class="code-row">
-          <span>2. 改为 Enabled，填入当前网址：</span>
-          <code class="inline" id="originCode"></code>
-          <button class="btn secondary small" id="btnCopyOrigin">复制当前网址</button>
-        </div>
-        <div class="note">3. 点击浏览器右下角 Relaunch 重启后再点「一键下载到目录」即可选任意文件夹。（若以后路由器重新分配了手机 IP，需同步更新该地址；请仅添加信任的家庭局域网地址。）</div>
-      </div>
+      <p class="dl-hint">提示：一次下载多个文件时，若浏览器地址栏弹出「允许下载多个文件」，点击「允许」即可直接存入默认「下载」目录（无需解压缩）。</p>
 
       <div class="status" id="outboxSummary">正在读取手机待导出列表…</div>
       <progress id="outboxBar" value="0" max="100"></progress>
@@ -955,6 +946,35 @@ private final class HTTPConnectionHandler {
       <div class="outbox-list" id="outboxList">
         <div class="empty">暂无待导出文件。请在 iPhone 端添加文件或照片后点击「刷新待导出列表」。</div>
       </div>
+
+      <details class="adv" id="advDirUnlock">
+        <summary>可选设置：想每次弹窗自由选择保存文件夹？（仅 Chrome / Edge 需设置一次）</summary>
+        <div class="adv-body">
+          <p class="adv-intro">因浏览器安全策略，局域网 <code>http://</code> 页面默认不开放「选择保存目录」弹窗。如确实需要，按以下步骤解锁一次即可；重启后上方会自动多出「选目录下载」按钮。</p>
+          <ol class="adv-steps">
+            <li>
+              在浏览器地址栏打开对应设置页：
+              <div class="code-line">
+                <code class="inline">edge://flags/#unsafely-treat-insecure-origin-as-secure</code>
+              </div>
+              <div class="code-line copy-group">
+                <button class="btn small" type="button" id="btnCopyEdgeFlag">复制 Edge 地址</button>
+                <button class="btn small" type="button" id="btnCopyChromeFlag">复制 Chrome 地址</button>
+              </div>
+            </li>
+            <li>
+              将选项改为 <b>Enabled</b>，并在下方输入框填入当前网址：
+              <div class="code-line">
+                <code class="inline" id="originCode"></code>
+                <button class="btn small" type="button" id="btnCopyOrigin">复制当前网址</button>
+              </div>
+            </li>
+            <li>
+              点击浏览器右下角 <b>Relaunch</b> 重启浏览器后再打开本页面即可。（若以后路由器重新分配了手机 IP，需同步更新该网址；请仅添加信任的家庭局域网地址。）
+            </li>
+          </ol>
+        </div>
+      </details>
     </div>
   </div>
 </div>
@@ -979,13 +999,12 @@ const statusEl = document.getElementById('status');
 const bar = document.getElementById('bar');
 const logEl = document.getElementById('log');
 
+const btnDirectBatch = document.getElementById('btnDirectBatch');
 const btnDownloadDir = document.getElementById('btnDownloadDir');
 const btnZipAll = document.getElementById('btnZipAll');
 const btnRefreshOutbox = document.getElementById('btnRefreshOutbox');
 const btnCancelDownload = document.getElementById('btnCancelDownload');
-const dirTipBox = document.getElementById('dirTipBox');
-const btnCloseTip = document.getElementById('btnCloseTip');
-const btnDirectBatch = document.getElementById('btnDirectBatch');
+const advDirUnlock = document.getElementById('advDirUnlock');
 const originCode = document.getElementById('originCode');
 const btnCopyEdgeFlag = document.getElementById('btnCopyEdgeFlag');
 const btnCopyChromeFlag = document.getElementById('btnCopyChromeFlag');
@@ -995,7 +1014,12 @@ const outboxBar = document.getElementById('outboxBar');
 const outboxLog = document.getElementById('outboxLog');
 const outboxList = document.getElementById('outboxList');
 
+const supportsDirPicker = typeof window.showDirectoryPicker === 'function';
 originCode.textContent = location.origin;
+if (supportsDirPicker) {
+  btnDownloadDir.style.display = 'inline-flex';
+  advDirUnlock.style.display = 'none';
+}
 
 let isDisconnected = false;
 let isUploading = false;
@@ -1044,13 +1068,12 @@ async function copyText(text, btn) {
 btnCopyEdgeFlag.onclick = () => copyText('edge://flags/#unsafely-treat-insecure-origin-as-secure', btnCopyEdgeFlag);
 btnCopyChromeFlag.onclick = () => copyText('chrome://flags/#unsafely-treat-insecure-origin-as-secure', btnCopyChromeFlag);
 btnCopyOrigin.onclick = () => copyText(location.origin, btnCopyOrigin);
-btnCloseTip.onclick = () => dirTipBox.classList.remove('show');
 
 function syncDownloadButtons() {
   const hasFiles = outboxFilesData.length > 0;
   const blocked = isDisconnected || isBatchDownloading || !hasFiles;
-  btnDownloadDir.disabled = blocked;
   btnDirectBatch.disabled = blocked;
+  btnDownloadDir.disabled = blocked;
   btnRefreshOutbox.disabled = isDisconnected || isBatchDownloading;
   if (blocked) {
     btnZipAll.classList.add('disabled');
@@ -1068,7 +1091,6 @@ function setDisconnectedState(disconnected, message) {
     mainCard.classList.add('disconnected');
     btnFolder.disabled = true;
     btnFiles.disabled = true;
-    dirTipBox.classList.remove('show');
   } else {
     disconnectBanner.classList.remove('show');
     mainCard.classList.remove('disconnected');
@@ -1276,25 +1298,10 @@ btnCancelDownload.onclick = () => {
   }
 };
 
-// 一键下载到指定目录（使用 File System Access API；若当前 http:// 网页被浏览器限制则显示说明与免解压逐个下载按钮）
-btnDownloadDir.onclick = async () => {
+// 主下载方式：免解压逐个直接下载到浏览器默认「下载」目录
+btnDirectBatch.onclick = async () => {
   if (isDisconnected || isBatchDownloading || outboxFilesData.length === 0) return;
 
-  if (typeof window.showDirectoryPicker !== 'function') {
-    dirTipBox.classList.add('show');
-    return;
-  }
-
-  let rootDir;
-  try {
-    rootDir = await window.showDirectoryPicker({ mode: 'readwrite' });
-  } catch (e) {
-    if (e && e.name === 'AbortError') return;
-    dirTipBox.classList.add('show');
-    return;
-  }
-
-  dirTipBox.classList.remove('show');
   isBatchDownloading = true;
   cancelBatchFlag = false;
   syncDownloadButtons();
@@ -1305,7 +1312,66 @@ btnDownloadDir.onclick = async () => {
   outboxBar.value = 0;
   outboxLog.textContent = '';
 
-  // 预先记录同名实况双文件（同目录下相同主文件名）避免重命名时拆散配对
+  let triggered = 0;
+  for (let i = 0; i < items.length; i++) {
+    if (cancelBatchFlag) {
+      outboxLog.textContent += '— 已停止触发后续下载 —\n';
+      break;
+    }
+    const item = items[i];
+    outboxSummary.textContent = `正在触发浏览器下载 (${i + 1}/${items.length})：${item.path}`;
+
+    const a = document.createElement('a');
+    a.href = `/download?path=${encodeURIComponent(item.path)}`;
+    a.download = item.name || item.path.split('/').pop();
+    a.style.display = 'none';
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+
+    triggered++;
+    outboxLog.textContent += `↓ 已开始下载：${item.path}\n`;
+    outboxBar.value = i + 1;
+    outboxLog.scrollTop = outboxLog.scrollHeight;
+
+    if (i < items.length - 1) {
+      await new Promise(r => setTimeout(r, 450));
+    }
+  }
+
+  isBatchDownloading = false;
+  outboxSummary.innerHTML = `<span class="ok">已向浏览器发送 ${triggered} 个文件的下载请求</span>（若地址栏提示「允许下载多个文件」，点「允许」即可直接存入默认「下载」目录，无需解压）。`;
+  syncDownloadButtons();
+};
+
+// 可选增强：仅在浏览器已支持/已解锁 showDirectoryPicker 时显示「选目录下载」按钮
+btnDownloadDir.onclick = async () => {
+  if (isDisconnected || isBatchDownloading || outboxFilesData.length === 0) return;
+  if (typeof window.showDirectoryPicker !== 'function') {
+    advDirUnlock.open = true;
+    advDirUnlock.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+    return;
+  }
+
+  let rootDir;
+  try {
+    rootDir = await window.showDirectoryPicker({ mode: 'readwrite' });
+  } catch (e) {
+    if (e && e.name === 'AbortError') return;
+    advDirUnlock.open = true;
+    return;
+  }
+
+  isBatchDownloading = true;
+  cancelBatchFlag = false;
+  syncDownloadButtons();
+
+  const items = outboxFilesData.slice();
+  outboxBar.style.display = 'block';
+  outboxBar.max = items.length;
+  outboxBar.value = 0;
+  outboxLog.textContent = '';
+
   const groupCache = new Map();
   const stemExtMap = new Map();
   for (const item of items) {
@@ -1338,7 +1404,6 @@ btnDownloadDir.onclick = async () => {
     try {
       const targetDir = await ensureSubDir(rootDir, dirParts);
 
-      // 计算目标文件名（若目录中已存在同名文件，则按组统一追加 _2/_3 防止覆盖，并保持实况双文件同名）
       let finalStem = stem;
       if (groupCache.has(groupKey)) {
         finalStem = groupCache.get(groupKey);
@@ -1415,52 +1480,6 @@ btnDownloadDir.onclick = async () => {
   const folderLabel = rootDir.name ? `「${escapeHTML(rootDir.name)}」` : '所选目录';
   const cancelNote = cancelBatchFlag ? '（已中途取消）' : '';
   outboxSummary.innerHTML = `<span class="${fail ? 'err' : 'ok'}">下载结束${cancelNote}：成功 ${ok} 个，失败 ${fail} 个</span>，已直接保存至 ${folderLabel}（无需解压缩）。`;
-  syncDownloadButtons();
-};
-
-// 零设置兜底：免解压逐个直接下载到浏览器默认「下载」目录
-btnDirectBatch.onclick = async () => {
-  if (isDisconnected || isBatchDownloading || outboxFilesData.length === 0) return;
-
-  isBatchDownloading = true;
-  cancelBatchFlag = false;
-  syncDownloadButtons();
-
-  const items = outboxFilesData.slice();
-  outboxBar.style.display = 'block';
-  outboxBar.max = items.length;
-  outboxBar.value = 0;
-  outboxLog.textContent = '';
-
-  let triggered = 0;
-  for (let i = 0; i < items.length; i++) {
-    if (cancelBatchFlag) {
-      outboxLog.textContent += '— 已停止触发后续下载 —\n';
-      break;
-    }
-    const item = items[i];
-    outboxSummary.textContent = `正在触发浏览器下载 (${i + 1}/${items.length})：${item.path}`;
-
-    const a = document.createElement('a');
-    a.href = `/download?path=${encodeURIComponent(item.path)}`;
-    a.download = item.name || item.path.split('/').pop();
-    a.style.display = 'none';
-    document.body.appendChild(a);
-    a.click();
-    document.body.removeChild(a);
-
-    triggered++;
-    outboxLog.textContent += `↓ 已开始下载：${item.path}\n`;
-    outboxBar.value = i + 1;
-    outboxLog.scrollTop = outboxLog.scrollHeight;
-
-    if (i < items.length - 1) {
-      await new Promise(r => setTimeout(r, 450));
-    }
-  }
-
-  isBatchDownloading = false;
-  outboxSummary.innerHTML = `<span class="ok">已向浏览器发送 ${triggered} 个文件的下载请求</span>（请留意地址栏如提示「允许下载多个文件」，点击「允许」即可直接存入默认「下载」目录，无需解压）。`;
   syncDownloadButtons();
 };
 
