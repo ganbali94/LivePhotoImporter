@@ -76,20 +76,24 @@ struct ContentView: View {
 
     var body: some View {
         NavigationStack {
-            List {
-                appHeaderSection
-                wifiSection
-                receiveAndLiveModeSection
-                if livePhotoModeEnabled {
-                    importResultSection
-                    if isImporting || progressTotal > 0 || successCount > 0 || !failures.isEmpty {
-                        importProgressSection
+            VStack(spacing: 0) {
+                appHeaderBar
+                List {
+                    wifiSection
+                    receiveAndLiveModeSection
+                    if livePhotoModeEnabled {
+                        importResultSection
+                        if isImporting || progressTotal > 0 || successCount > 0 || !failures.isEmpty {
+                            importProgressSection
+                        }
                     }
+                    exportSection
+                    maintenanceSection
                 }
-                exportSection
-                maintenanceSection
+                .listStyle(.insetGrouped)
+                .compactTopListMargin()
             }
-            .listStyle(.insetGrouped)
+            .background(Color(.systemGroupedBackground).ignoresSafeArea())
             .toolbar(.hidden, for: .navigationBar)
             .sheet(isPresented: $showPhotoPicker) {
                 PhotoLibraryPicker(isPresented: $showPhotoPicker) { localIdentifiers in
@@ -155,57 +159,55 @@ struct ContentView: View {
         }
     }
 
-    // MARK: - 顶部：App 标题区（图标左边缘与下方功能卡片外边框左对齐）
+    // MARK: - 顶部：App 标题栏（独立于 List 之外，避免被分组列表圆角遮罩裁切，且与下方卡片外边框严格左对齐）
 
-    private var appHeaderSection: some View {
-        Section {
-            HStack(alignment: .center, spacing: 12) {
-                ZStack {
-                    RoundedRectangle(cornerRadius: 11, style: .continuous)
-                        .fill(
-                            LinearGradient(
-                                colors: [
-                                    Color(red: 0.08, green: 0.56, blue: 1.0),
-                                    Color(red: 0.02, green: 0.40, blue: 0.90)
-                                ],
-                                startPoint: .topLeading,
-                                endPoint: .bottomTrailing
-                            )
+    private var appHeaderBar: some View {
+        HStack(alignment: .center, spacing: 12) {
+            ZStack {
+                RoundedRectangle(cornerRadius: 11, style: .continuous)
+                    .fill(
+                        LinearGradient(
+                            colors: [
+                                Color(red: 0.08, green: 0.56, blue: 1.0),
+                                Color(red: 0.02, green: 0.40, blue: 0.90)
+                            ],
+                            startPoint: .topLeading,
+                            endPoint: .bottomTrailing
                         )
-                    ZStack {
-                        Image(systemName: "folder.fill")
-                            .font(.system(size: 22, weight: .regular))
-                            .foregroundColor(.white)
-                        Image(systemName: "arrow.right")
-                            .font(.system(size: 10.5, weight: .heavy))
-                            .foregroundColor(Color(red: 0.04, green: 0.46, blue: 0.94))
-                            .offset(y: 1.5)
-                    }
+                    )
+                ZStack {
+                    Image(systemName: "folder.fill")
+                        .font(.system(size: 22, weight: .regular))
+                        .foregroundColor(.white)
+                    Image(systemName: "arrow.right")
+                        .font(.system(size: 10.5, weight: .heavy))
+                        .foregroundColor(Color(red: 0.04, green: 0.46, blue: 0.94))
+                        .offset(y: 1.5)
                 }
-                .frame(width: 40, height: 40)
-                .shadow(color: Color.blue.opacity(0.22), radius: 4, x: 0, y: 2)
-
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("文件传输助手")
-                        .font(.system(size: 22, weight: .bold))
-                        .foregroundColor(.primary)
-                        .lineLimit(1)
-                        .minimumScaleFactor(0.85)
-                    Text("局域网直传 · 支持实况原片")
-                        .font(.caption)
-                        .foregroundColor(.secondary)
-                        .lineLimit(1)
-                }
-
-                Spacer(minLength: 0)
             }
-            .padding(.top, 4)
-            .listRowInsets(EdgeInsets(top: 6, leading: 0, bottom: 0, trailing: 0))
-            .listRowBackground(Color.clear)
-            .listRowSeparator(.hidden)
-            .accessibilityElement(children: .combine)
-            .accessibilityAddTraits(.isHeader)
+            .frame(width: 40, height: 40)
+            .shadow(color: Color.blue.opacity(0.22), radius: 4, x: 0, y: 2)
+
+            VStack(alignment: .leading, spacing: 2) {
+                Text("文件传输助手")
+                    .font(.system(size: 22, weight: .bold))
+                    .foregroundColor(.primary)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.85)
+                Text("局域网直传 · 支持实况原片")
+                    .font(.caption)
+                    .foregroundColor(.secondary)
+                    .lineLimit(1)
+            }
+
+            Spacer(minLength: 0)
         }
+        .padding(.horizontal, 16)
+        .padding(.top, 6)
+        .padding(.bottom, 6)
+        .background(Color(.systemGroupedBackground))
+        .accessibilityElement(children: .combine)
+        .accessibilityAddTraits(.isHeader)
     }
 
     // MARK: - Wi-Fi 双向无线服务
@@ -1066,6 +1068,16 @@ private struct DocumentPickerPresenter: UIViewControllerRepresentable {
         func presentationControllerDidDismiss(_ presentationController: UIPresentationController) {
             hasPresented = false
             parent.isPresented = false
+        }
+    }
+}
+private extension View {
+    @ViewBuilder
+    func compactTopListMargin() -> some View {
+        if #available(iOS 17.0, *) {
+            self.contentMargins(.top, 6, for: .scrollContent)
+        } else {
+            self
         }
     }
 }

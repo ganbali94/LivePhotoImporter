@@ -14,6 +14,8 @@ final class WiFiUploadServer: ObservableObject {
     private let queue = DispatchQueue(label: "com.local.livephotoimporter.wifi-http")
     private var listener: NWListener?
     private var activeConnections: [ObjectIdentifier: HTTPConnectionHandler] = [:]
+    private var activeChunkHandlers: [String: HTTPConnectionHandler] = [:]
+    private var activeChunkTempFiles: [String: URL] = [:]
 
     func start() {
         queue.async { [weak self] in
@@ -30,6 +32,9 @@ final class WiFiUploadServer: ObservableObject {
     deinit {
         listener?.cancel()
         activeConnections.values.forEach { $0.cancel() }
+        for tempURL in activeChunkTempFiles.values {
+            try? FileManager.default.removeItem(at: tempURL)
+        }
     }
 
     private func startOnQueue(ports: [UInt16]) {
@@ -113,6 +118,11 @@ final class WiFiUploadServer: ObservableObject {
         if !gracefulSSE {
             activeConnections.removeAll()
         }
+        activeChunkHandlers.removeAll()
+        for tempURL in activeChunkTempFiles.values {
+            try? FileManager.default.removeItem(at: tempURL)
+        }
+        activeChunkTempFiles.removeAll()
 
         DispatchQueue.main.async {
             self.isRunning = false
@@ -137,9 +147,34 @@ final class WiFiUploadServer: ObservableObject {
                     self?.lastDownloadEvent = message
                 }
             },
+            onRegisterChunkUpload: { [weak self] uploadId, tempURL, handler in
+                guard let self = self else { return }
+                if let existing = self.activeChunkHandlers[uploadId], existing !== handler {
+                    existing.cancel()
+                }
+                self.activeChunkHandlers[uploadId] = handler
+                self.activeChunkTempFiles[uploadId] = tempURL
+            },
+            onUnregisterChunkTemp: { [weak self] uploadId in
+                guard let self = self else { return }
+                self.activeChunkTempFiles.removeValue(forKey: uploadId)
+            },
+            onCancelChunkUpload: { [weak self] uploadId in
+                guard let self = self else { return }
+                if let existing = self.activeChunkHandlers.removeValue(forKey: uploadId) {
+                    existing.cancel()
+                }
+                if let trackedURL = self.activeChunkTempFiles.removeValue(forKey: uploadId) {
+                    try? FileManager.default.removeItem(at: trackedURL)
+                }
+            },
             onFinished: { [weak self] finishedHandler in
+                guard let self = self else { return }
                 let key = ObjectIdentifier(finishedHandler)
-                self?.activeConnections.removeValue(forKey: key)
+                self.activeConnections.removeValue(forKey: key)
+                if let cid = finishedHandler.chunkUploadId, self.activeChunkHandlers[cid] === finishedHandler {
+                    self.activeChunkHandlers.removeValue(forKey: cid)
+                }
             }
         )
         activeConnections[ObjectIdentifier(handler)] = handler
@@ -190,14 +225,20 @@ private final class HTTPConnectionHandler {
     private let outboxDirectory: URL
     private let onFileSaved: (String) -> Void
     private let onDownloadActivity: (String) -> Void
+    private let onRegisterChunkUpload: (String, URL, HTTPConnectionHandler) -> Void
+    private let onUnregisterChunkTemp: (String) -> Void
+    private let onCancelChunkUpload: (String) -> Void
     private let onFinished: (HTTPConnectionHandler) -> Void
 
     private(set) var isSSE = false
+    private(set) var chunkUploadId: String?
     private var shutdownSent = false
 
     private var headerBuffer = Data()
     private var headerParsed = false
     private var isUploading = false
+    private var isChunkedUpload = false
+    private var isFinalChunk = true
     private var remainingBytes: Int64 = 0
     private var tempFileURL: URL?
     private var destFileURL: URL?
@@ -216,6 +257,9 @@ private final class HTTPConnectionHandler {
         outboxDirectory: URL,
         onFileSaved: @escaping (String) -> Void,
         onDownloadActivity: @escaping (String) -> Void,
+        onRegisterChunkUpload: @escaping (String, URL, HTTPConnectionHandler) -> Void,
+        onUnregisterChunkTemp: @escaping (String) -> Void,
+        onCancelChunkUpload: @escaping (String) -> Void,
         onFinished: @escaping (HTTPConnectionHandler) -> Void
     ) {
         self.connection = connection
@@ -224,6 +268,9 @@ private final class HTTPConnectionHandler {
         self.outboxDirectory = outboxDirectory
         self.onFileSaved = onFileSaved
         self.onDownloadActivity = onDownloadActivity
+        self.onRegisterChunkUpload = onRegisterChunkUpload
+        self.onUnregisterChunkTemp = onUnregisterChunkTemp
+        self.onCancelChunkUpload = onCancelChunkUpload
         self.onFinished = onFinished
     }
 
@@ -356,6 +403,110 @@ private final class HTTPConnectionHandler {
 
         if method == "GET" && path == "/download-all.zip" {
             handleZipDownloadAll()
+            return
+        }
+
+        if method == "POST" && path == "/upload-cancel" {
+            let queryItems = components?.queryItems ?? []
+            let rawId = queryItems.first(where: { $0.name == "id" })?.value ?? ""
+            let rawFolder = queryItems.first(where: { $0.name == "folder" })?.value ?? ""
+            let uploadId = Self.sanitizeUploadId(rawId)
+            if !uploadId.isEmpty {
+                onCancelChunkUpload(uploadId)
+                let folderURL = Self.buildSafeFolderURL(base: inboxDirectory, rawFolder: rawFolder)
+                let tempURL = folderURL.appendingPathComponent(".\(uploadId).uploading")
+                try? FileManager.default.removeItem(at: tempURL)
+            }
+            sendJSON(status: "200 OK", json: "{\"ok\":true}")
+            return
+        }
+
+        if method == "POST" && path == "/upload-chunk" {
+            let queryItems = components?.queryItems ?? []
+            let rawId = queryItems.first(where: { $0.name == "id" })?.value ?? ""
+            let rawName = queryItems.first(where: { $0.name == "name" })?.value ?? ""
+            let rawFolder = queryItems.first(where: { $0.name == "folder" })?.value ?? ""
+            let rawOffset = queryItems.first(where: { $0.name == "offset" })?.value ?? "0"
+            let rawFinal = queryItems.first(where: { $0.name == "final" })?.value ?? "1"
+
+            let uploadId = Self.sanitizeUploadId(rawId)
+            let fileName = Self.sanitizeFileName(rawName)
+            let offset = Int64(rawOffset) ?? -1
+            let isFinal = (rawFinal == "1" || rawFinal.lowercased() == "true")
+
+            guard !uploadId.isEmpty, !fileName.isEmpty, offset >= 0 else {
+                sendJSON(status: "400 Bad Request", json: "{\"ok\":false,\"error\":\"分片参数无效\"}")
+                return
+            }
+
+            let contentLength = Int64(headers["content-length"] ?? "") ?? -1
+            guard contentLength >= 0 else {
+                sendJSON(status: "400 Bad Request", json: "{\"ok\":false,\"error\":\"缺少 Content-Length\"}")
+                return
+            }
+
+            let folderURL = Self.buildSafeFolderURL(base: inboxDirectory, rawFolder: rawFolder)
+            let fm = FileManager.default
+            do {
+                try fm.createDirectory(at: folderURL, withIntermediateDirectories: true)
+                let finalURL = folderURL.appendingPathComponent(fileName)
+                let tempURL = folderURL.appendingPathComponent(".\(uploadId).uploading")
+
+                onRegisterChunkUpload(uploadId, tempURL, self)
+
+                let handle: FileHandle
+                if offset == 0 {
+                    fm.createFile(atPath: tempURL.path, contents: nil)
+                    handle = try FileHandle(forWritingTo: tempURL)
+                } else {
+                    guard fm.fileExists(atPath: tempURL.path),
+                          let attrs = try? fm.attributesOfItem(atPath: tempURL.path),
+                          let currentSize = (attrs[.size] as? NSNumber)?.uint64Value,
+                          currentSize >= UInt64(offset) else {
+                        sendJSON(status: "409 Conflict", json: "{\"ok\":false,\"error\":\"断点文件已失效，请重新上传\"}")
+                        return
+                    }
+                    handle = try FileHandle(forUpdating: tempURL)
+                    try handle.truncate(atOffset: UInt64(offset))
+                    try handle.seek(toFileOffset: UInt64(offset))
+                }
+
+                self.isUploading = true
+                self.isChunkedUpload = true
+                self.isFinalChunk = isFinal
+                self.chunkUploadId = uploadId
+                self.remainingBytes = contentLength
+                self.tempFileURL = tempURL
+                self.destFileURL = finalURL
+                self.fileHandle = handle
+                self.displayName = rawFolder.isEmpty ? fileName : "\(rawFolder)/\(fileName)"
+            } catch {
+                sendJSON(status: "500 Internal Server Error", json: "{\"ok\":false,\"error\":\"磁盘写入失败\"}")
+                return
+            }
+
+            if contentLength == 0 {
+                finalizeUpload()
+                return
+            }
+
+            if headers["expect"]?.lowercased() == "100-continue" {
+                connection.send(content: Data("HTTP/1.1 100 Continue\r\n\r\n".utf8), completion: .contentProcessed { [weak self] _ in
+                    guard let self = self, !self.closed else { return }
+                    if !bodyPrefix.isEmpty {
+                        self.writeBodyChunk(bodyPrefix)
+                    } else {
+                        self.receiveNextChunk()
+                    }
+                })
+                return
+            }
+
+            if !bodyPrefix.isEmpty {
+                writeBodyChunk(bodyPrefix)
+            } else {
+                receiveNextChunk()
+            }
             return
         }
 
@@ -718,16 +869,25 @@ private final class HTTPConnectionHandler {
             return
         }
 
+        if isChunkedUpload && !isFinalChunk {
+            isUploading = false
+            sendJSON(status: "200 OK", json: "{\"ok\":true,\"final\":false}")
+            return
+        }
+
         let fm = FileManager.default
         do {
             if fm.fileExists(atPath: destURL.path) {
                 try fm.removeItem(at: destURL)
             }
             try fm.moveItem(at: tempURL, to: destURL)
+            if let cid = chunkUploadId {
+                onUnregisterChunkTemp(cid)
+            }
             tempFileURL = nil
             isUploading = false
             onFileSaved(displayName)
-            sendJSON(status: "200 OK", json: "{\"ok\":true}")
+            sendJSON(status: "200 OK", json: "{\"ok\":true,\"final\":true}")
         } catch {
             sendJSON(status: "500 Internal Server Error", json: "{\"ok\":false,\"error\":\"move failed\"}")
         }
@@ -763,12 +923,18 @@ private final class HTTPConnectionHandler {
         try? readHandle?.close()
         readHandle = nil
 
-        if deleteTemp, let tempURL = tempFileURL {
+        if deleteTemp && !isChunkedUpload, let tempURL = tempFileURL {
             try? FileManager.default.removeItem(at: tempURL)
         }
         tempFileURL = nil
         connection.cancel()
         onFinished(self)
+    }
+
+    private static func sanitizeUploadId(_ raw: String) -> String {
+        let allowed = CharacterSet(charactersIn: "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-")
+        let filtered = raw.unicodeScalars.filter { allowed.contains($0) }
+        return String(String.UnicodeScalarView(filtered).prefix(64))
     }
 
     private static func sanitizeFileName(_ raw: String) -> String {
@@ -867,16 +1033,26 @@ private final class HTTPConnectionHandler {
   button.btn.indigo:hover:not(:disabled),a.btn.indigo:hover:not(.disabled){background:#4a55d4}
   button.btn.cyan,a.btn.cyan{background:#0ea5e9;color:#fff}
   button.btn.cyan:hover:not(:disabled),a.btn.cyan:hover:not(.disabled){background:#0284c7}
+  button.btn.amber,a.btn.amber{background:#d97706;color:#fff}
+  button.btn.amber:hover:not(:disabled),a.btn.amber:hover:not(.disabled){background:#b45309}
   button.btn.danger,a.btn.danger{background:#dc2626;color:#fff}
   button.btn.danger:hover:not(:disabled),a.btn.danger:hover:not(.disabled){background:#b91c1c}
   button.btn.small{min-height:30px;padding:0 11px;font-size:12px;border-radius:7px;background:#eef2f7;color:#1f2937;border:1px solid #d1d5db}
   button.btn.small:hover:not(:disabled){background:#e2e8f0}
   button.btn:disabled,a.btn.disabled{opacity:.42;pointer-events:none;cursor:not-allowed}
   .dl-hint{font-size:12.5px;line-height:1.55;color:#64748b;margin:0 0 14px}
-  .status{background:#f9fafb;border:1px solid #e5e7eb;border-radius:10px;padding:12px 14px;font-size:13px;line-height:1.6;min-height:44px}
-  progress{width:100%;height:10px;margin-top:10px;display:none}
+  .status{background:#f9fafb;border:1px solid #e5e7eb;border-radius:10px;padding:12px 14px;font-size:13px;line-height:1.65;min-height:44px}
+  .status-meta{color:#4b5563;font-size:12.5px;margin-top:3px;font-variant-numeric:tabular-nums}
+  .status-meta.paused{color:#b45309;font-weight:500}
+  progress{width:100%;height:10px;margin-top:10px;display:none;appearance:none;-webkit-appearance:none;border:0;border-radius:999px;overflow:hidden;background:#e5e7eb}
+  progress::-webkit-progress-bar{background:#e5e7eb;border-radius:999px}
+  progress::-webkit-progress-value{background:#0a84ff;border-radius:999px;transition:width .12s linear}
+  progress.paused::-webkit-progress-value{background:#d97706}
+  progress::-moz-progress-bar{background:#0a84ff;border-radius:999px}
+  progress.paused::-moz-progress-bar{background:#d97706}
   .log{margin-top:10px;font-size:12px;color:#6b7280;max-height:220px;overflow-y:auto;white-space:pre-line}
   .ok{color:#059669;font-weight:600}
+  .warn{color:#b45309;font-weight:600}
   .err{color:#dc2626}
   .outbox-list{margin-top:14px;border:1px solid #e5e7eb;border-radius:10px;overflow:hidden;max-height:420px;overflow-y:auto}
   .row{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:10px 14px;border-bottom:1px solid #f0f2f5;font-size:13px}
@@ -920,11 +1096,13 @@ private final class HTTPConnectionHandler {
       <div class="btns">
         <button class="btn secondary" id="btnFolder">选择整个文件夹</button>
         <button class="btn" id="btnFiles">选择多个文件</button>
+        <button class="btn amber" id="btnPauseUpload" style="display:none">暂停</button>
+        <button class="btn danger" id="btnStopUpload" style="display:none">停止</button>
       </div>
       <input id="inputFolder" type="file" webkitdirectory multiple hidden>
       <input id="inputFiles" type="file" multiple hidden>
       <div class="status" id="status">等待选择文件…</div>
-      <progress id="bar" value="0" max="100"></progress>
+      <progress id="bar" value="0" max="1000"></progress>
       <div class="log" id="log"></div>
     </div>
 
@@ -992,6 +1170,8 @@ const badgeCount = document.getElementById('badgeCount');
 
 const btnFolder = document.getElementById('btnFolder');
 const btnFiles = document.getElementById('btnFiles');
+const btnPauseUpload = document.getElementById('btnPauseUpload');
+const btnStopUpload = document.getElementById('btnStopUpload');
 const inputFolder = document.getElementById('inputFolder');
 const inputFiles = document.getElementById('inputFiles');
 const statusEl = document.getElementById('status');
@@ -1022,6 +1202,12 @@ if (supportsDirPicker) {
 
 let isDisconnected = false;
 let isUploading = false;
+let uploadPaused = false;
+let uploadStopped = false;
+let activeUploadXHR = null;
+let uploadResumeResolver = null;
+let uploadAbortReason = '';
+
 let isBatchDownloading = false;
 let cancelBatchFlag = false;
 let currentDownloadController = null;
@@ -1031,6 +1217,9 @@ let pageUnloading = false;
 
 window.addEventListener('beforeunload', () => {
   pageUnloading = true;
+  if (activeUploadXHR) {
+    try { activeUploadXHR.abort(); } catch (_) {}
+  }
   if (sse) {
     sse.close();
     sse = null;
@@ -1068,6 +1257,27 @@ btnCopyEdgeFlag.onclick = () => copyText('edge://flags/#unsafely-treat-insecure-
 btnCopyChromeFlag.onclick = () => copyText('chrome://flags/#unsafely-treat-insecure-origin-as-secure', btnCopyChromeFlag);
 btnCopyOrigin.onclick = () => copyText(location.origin, btnCopyOrigin);
 
+function syncUploadButtons() {
+  btnFolder.disabled = isDisconnected || isUploading;
+  btnFiles.disabled = isDisconnected || isUploading;
+  btnPauseUpload.style.display = isUploading ? 'inline-flex' : 'none';
+  btnStopUpload.style.display = isUploading ? 'inline-flex' : 'none';
+  btnPauseUpload.disabled = isDisconnected && !uploadPaused;
+  btnStopUpload.disabled = false;
+
+  if (uploadPaused) {
+    btnPauseUpload.textContent = '继续';
+    btnPauseUpload.classList.remove('amber');
+    btnPauseUpload.classList.add('emerald');
+    bar.classList.add('paused');
+  } else {
+    btnPauseUpload.textContent = '暂停';
+    btnPauseUpload.classList.remove('emerald');
+    btnPauseUpload.classList.add('amber');
+    bar.classList.remove('paused');
+  }
+}
+
 function syncDownloadButtons() {
   const hasFiles = outboxFilesData.length > 0;
   const blocked = isDisconnected || isBatchDownloading || !hasFiles;
@@ -1088,16 +1298,11 @@ function setDisconnectedState(disconnected, message) {
     disconnectMsg.textContent = message || '手机端已关闭 Wi-Fi 无线服务，连接已断开。';
     disconnectBanner.classList.add('show');
     mainCard.classList.add('disconnected');
-    btnFolder.disabled = true;
-    btnFiles.disabled = true;
   } else {
     disconnectBanner.classList.remove('show');
     mainCard.classList.remove('disconnected');
-    if (!isUploading) {
-      btnFolder.disabled = false;
-      btnFiles.disabled = false;
-    }
   }
+  syncUploadButtons();
   syncDownloadButtons();
 }
 
@@ -1172,25 +1377,145 @@ function switchTab(which) {
 tabUpload.onclick = () => switchTab('upload');
 tabDownload.onclick = () => switchTab('download');
 
-// --- 上传逻辑（电脑 -> 手机，支持任意格式）---
+// --- 上传逻辑（电脑 -> 手机，支持实时进度、速度、暂停/续传、停止并清理临时文件）---
+const UPLOAD_CHUNK_SIZE = 8 * 1024 * 1024; // 8 MB 分片：小文件单次传完，大文件平滑显示进度且支持断点暂停/续传
+
 btnFolder.onclick = () => {
-  if (isDisconnected) return;
+  if (isDisconnected || isUploading) return;
   inputFolder.value = '';
   inputFolder.click();
 };
 btnFiles.onclick = () => {
-  if (isDisconnected) return;
+  if (isDisconnected || isUploading) return;
   inputFiles.value = '';
   inputFiles.click();
 };
 inputFolder.onchange = () => uploadList(Array.from(inputFolder.files || []));
 inputFiles.onchange = () => uploadList(Array.from(inputFiles.files || []));
 
+btnPauseUpload.onclick = () => {
+  if (!isUploading) return;
+  if (!uploadPaused) {
+    uploadPaused = true;
+    uploadAbortReason = 'pause';
+    syncUploadButtons();
+    if (activeUploadXHR) {
+      try { activeUploadXHR.abort(); } catch (_) {}
+    }
+  } else {
+    if (isDisconnected) return;
+    uploadPaused = false;
+    uploadAbortReason = '';
+    syncUploadButtons();
+    if (uploadResumeResolver) {
+      const resolve = uploadResumeResolver;
+      uploadResumeResolver = null;
+      resolve();
+    }
+  }
+};
+
+btnStopUpload.onclick = () => {
+  if (!isUploading) return;
+  uploadStopped = true;
+  uploadPaused = false;
+  uploadAbortReason = 'stop';
+  syncUploadButtons();
+  if (activeUploadXHR) {
+    try { activeUploadXHR.abort(); } catch (_) {}
+  }
+  if (uploadResumeResolver) {
+    const resolve = uploadResumeResolver;
+    uploadResumeResolver = null;
+    resolve();
+  }
+};
+
+function makeUploadId() {
+  return Date.now().toString(36) + '_' + Math.random().toString(36).slice(2, 10);
+}
+
 function getFolder(file) {
   const rel = file.webkitRelativePath || '';
   if (!rel) return '';
   const idx = rel.lastIndexOf('/');
   return idx > 0 ? rel.slice(0, idx) : '';
+}
+
+function formatDuration(sec) {
+  if (!isFinite(sec) || sec < 0) return '计算中…';
+  const s = Math.ceil(sec);
+  if (s < 60) return s + ' 秒';
+  const m = Math.floor(s / 60);
+  const rs = s % 60;
+  if (m < 60) return rs > 0 ? `${m} 分 ${rs} 秒` : `${m} 分钟`;
+  const h = Math.floor(m / 60);
+  const rm = m % 60;
+  return `${h} 小时 ${rm} 分`;
+}
+
+function formatSpeed(bps) {
+  if (!isFinite(bps) || bps <= 0) return '计算中…';
+  if (bps < 1024 * 1024) return (bps / 1024).toFixed(0) + ' KB/s';
+  return (bps / (1024 * 1024)).toFixed(1) + ' MB/s';
+}
+
+function waitWhilePaused() {
+  return new Promise(resolve => {
+    if (!uploadPaused || uploadStopped) {
+      resolve();
+      return;
+    }
+    uploadResumeResolver = resolve;
+  });
+}
+
+function sendChunkXHR(url, blob, onProgress) {
+  return new Promise((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    activeUploadXHR = xhr;
+    xhr.open('POST', url, true);
+
+    xhr.upload.onprogress = e => {
+      if (onProgress) onProgress(e.loaded || 0);
+    };
+
+    xhr.onload = () => {
+      if (activeUploadXHR === xhr) activeUploadXHR = null;
+      if (xhr.status >= 200 && xhr.status < 300) {
+        resolve();
+      } else {
+        let msg = 'HTTP ' + xhr.status;
+        try {
+          const j = JSON.parse(xhr.responseText);
+          if (j && j.error) msg = j.error;
+        } catch (_) {}
+        reject(new Error(msg));
+      }
+    };
+
+    xhr.onerror = () => {
+      if (activeUploadXHR === xhr) activeUploadXHR = null;
+      reject(new Error('网络连接中断'));
+    };
+
+    xhr.onabort = () => {
+      if (activeUploadXHR === xhr) activeUploadXHR = null;
+      const err = new Error(uploadAbortReason === 'pause' ? 'PAUSED' : 'STOPPED');
+      err.code = uploadAbortReason === 'pause' ? 'PAUSED' : 'STOPPED';
+      reject(err);
+    };
+
+    xhr.send(blob);
+  });
+}
+
+async function cleanupServerTemp(folder, uploadId) {
+  if (!uploadId) return;
+  try {
+    const url = `/upload-cancel?folder=${encodeURIComponent(folder)}&id=${encodeURIComponent(uploadId)}`;
+    await fetch(url, { method: 'POST', cache: 'no-store' });
+  } catch (_) {}
 }
 
 async function uploadList(allFiles) {
@@ -1203,45 +1528,155 @@ async function uploadList(allFiles) {
   }
 
   isUploading = true;
-  btnFolder.disabled = true;
-  btnFiles.disabled = true;
+  uploadPaused = false;
+  uploadStopped = false;
+  uploadAbortReason = '';
+  syncUploadButtons();
+
+  const totalBytesAll = files.reduce((sum, f) => sum + (f.size || 0), 0);
+  let completedBytesAll = 0;
+
   bar.style.display = 'block';
-  bar.max = files.length;
+  bar.max = 1000;
   bar.value = 0;
   logEl.textContent = '';
 
+  let speedSamples = [];
+  let smoothedBps = 0;
+  let lastUIUpdate = 0;
+
+  function resetSpeedWindow() {
+    speedSamples = [];
+    smoothedBps = 0;
+  }
+
+  function updateProgressUI(fileIndex, displayName, fileSize, fileLoaded, force) {
+    const now = performance.now();
+    const overallLoaded = Math.min(totalBytesAll, completedBytesAll + fileLoaded);
+
+    if (totalBytesAll > 0) {
+      bar.value = Math.min(1000, Math.round((overallLoaded / totalBytesAll) * 1000));
+    } else {
+      bar.value = Math.round(((fileIndex + (fileLoaded >= fileSize ? 1 : 0)) / files.length) * 1000);
+    }
+
+    if (!force && now - lastUIUpdate < 120) return;
+    lastUIUpdate = now;
+
+    if (!uploadPaused) {
+      speedSamples.push({ t: now, b: overallLoaded });
+      while (speedSamples.length > 2 && now - speedSamples[0].t > 2200) {
+        speedSamples.shift();
+      }
+      if (speedSamples.length >= 2) {
+        const dt = (speedSamples[speedSamples.length - 1].t - speedSamples[0].t) / 1000;
+        const db = speedSamples[speedSamples.length - 1].b - speedSamples[0].b;
+        if (dt > 0.15 && db >= 0) {
+          const instBps = db / dt;
+          smoothedBps = smoothedBps > 0 ? (smoothedBps * 0.65 + instBps * 0.35) : instBps;
+        }
+      }
+    }
+
+    const pct = totalBytesAll > 0
+      ? ((overallLoaded / totalBytesAll) * 100).toFixed(1)
+      : '0.0';
+    const remainingBytes = Math.max(0, totalBytesAll - overallLoaded);
+    const etaText = smoothedBps > 0 ? formatDuration(remainingBytes / smoothedBps) : '计算中…';
+    const scopeLabel = files.length > 1 ? '总进度' : '进度';
+
+    if (uploadPaused) {
+      statusEl.innerHTML = `<div><span class="warn">已暂停</span> (${fileIndex + 1}/${files.length})：${escapeHTML(displayName)}</div>`
+        + `<div class="status-meta paused">${scopeLabel}：${pct}%（${formatSize(overallLoaded)} / ${formatSize(totalBytesAll)}） · 点击「继续」将从断点续传</div>`;
+    } else {
+      statusEl.innerHTML = `<div>正在上传 (${fileIndex + 1}/${files.length})：${escapeHTML(displayName)}</div>`
+        + `<div class="status-meta">${scopeLabel}：${pct}%（${formatSize(overallLoaded)} / ${formatSize(totalBytesAll)}） · 速度：${formatSpeed(smoothedBps)} · 预计剩余：${etaText}</div>`;
+    }
+  }
+
   let ok = 0, fail = 0;
   for (let i = 0; i < files.length; i++) {
+    if (uploadStopped) break;
+
     const f = files[i];
     const folder = getFolder(f);
-    statusEl.textContent = `正在上传 (${i + 1}/${files.length})：${folder ? folder + '/' : ''}${f.name}`;
-    try {
-      const url = `/upload?folder=${encodeURIComponent(folder)}&name=${encodeURIComponent(f.name)}`;
-      const res = await fetch(url, { method: 'POST', body: f });
-      if (!res.ok) {
-        let msg = 'HTTP ' + res.status;
-        try {
-          const j = await res.json();
-          if (j && j.error) msg = j.error;
-        } catch (_) {}
-        throw new Error(msg);
+    const displayName = folder ? `${folder}/${f.name}` : f.name;
+    const uploadId = makeUploadId();
+    let offset = 0;
+    let fileDone = false;
+
+    updateProgressUI(i, displayName, f.size, 0, true);
+
+    while (!fileDone && !uploadStopped) {
+      if (uploadPaused) {
+        updateProgressUI(i, displayName, f.size, offset, true);
+        await waitWhilePaused();
+        if (uploadStopped) break;
+        resetSpeedWindow();
+        updateProgressUI(i, displayName, f.size, offset, true);
       }
-      ok++;
-      logEl.textContent += `✓ ${folder ? folder + '/' : ''}${f.name}\n`;
-    } catch (e) {
-      fail++;
-      logEl.textContent += `✗ ${folder ? folder + '/' : ''}${f.name}（${e.message}）\n`;
+
+      const end = Math.min(f.size, offset + UPLOAD_CHUNK_SIZE);
+      const chunk = f.size === 0 ? f : f.slice(offset, end);
+      const isFinal = end >= f.size ? '1' : '0';
+      const url = `/upload-chunk?id=${encodeURIComponent(uploadId)}&folder=${encodeURIComponent(folder)}&name=${encodeURIComponent(f.name)}&offset=${offset}&final=${isFinal}`;
+
+      try {
+        await sendChunkXHR(url, chunk, chunkLoaded => {
+          const curLoaded = Math.min(f.size, offset + chunkLoaded);
+          updateProgressUI(i, displayName, f.size, curLoaded, false);
+        });
+        offset = end;
+        updateProgressUI(i, displayName, f.size, offset, true);
+        if (isFinal === '1') {
+          fileDone = true;
+        }
+      } catch (e) {
+        if (e && e.code === 'PAUSED') {
+          // 暂停：保留手机端已写入的分片，继续时从 offset 续传
+          updateProgressUI(i, displayName, f.size, offset, true);
+          continue;
+        }
+        if (uploadStopped || (e && e.code === 'STOPPED')) {
+          break;
+        }
+        // 真实网络/写入失败：清理手机端未完成的临时文件
+        await cleanupServerTemp(folder, uploadId);
+        fail++;
+        logEl.textContent += `✗ ${displayName}（${e && e.message ? e.message : '上传失败'}）\n`;
+        logEl.scrollTop = logEl.scrollHeight;
+        break;
+      }
     }
-    bar.value = i + 1;
-    logEl.scrollTop = logEl.scrollHeight;
+
+    if (uploadStopped) {
+      if (!fileDone) {
+        await cleanupServerTemp(folder, uploadId);
+        logEl.textContent += `— 已停止：${displayName}\n`;
+        logEl.scrollTop = logEl.scrollHeight;
+      }
+      break;
+    }
+
+    if (fileDone) {
+      ok++;
+      completedBytesAll += f.size;
+      logEl.textContent += `✓ ${displayName}（${formatSize(f.size)}）\n`;
+      logEl.scrollTop = logEl.scrollHeight;
+    }
   }
 
   isUploading = false;
+  uploadPaused = false;
+  uploadAbortReason = '';
+  syncUploadButtons();
+
   const extra = skipped > 0 ? `（已跳过 ${skipped} 个隐藏文件）` : '';
-  statusEl.innerHTML = `<span class="${fail ? 'err' : 'ok'}">上传结束：成功 ${ok} 个，失败 ${fail} 个</span>${extra}<br>文件已存入 iPhone 本机接收箱（可在手机端点击「查看已接收文件」跳转「文件」查看，或打开「实况照片合成模式」合成实况）。`;
-  if (!isDisconnected) {
-    btnFolder.disabled = false;
-    btnFiles.disabled = false;
+  if (uploadStopped) {
+    statusEl.innerHTML = `<span class="warn">已停止上传：成功 ${ok} 个，失败 ${fail} 个</span>${extra}<br>未传完的临时文件已自动从 iPhone 清理。`;
+  } else {
+    bar.value = 1000;
+    statusEl.innerHTML = `<span class="${fail ? 'err' : 'ok'}">上传结束：成功 ${ok} 个，失败 ${fail} 个</span>${extra}<br>文件已存入 iPhone 本机接收箱（可在手机端点击「查看已接收文件」跳转「文件」查看，或打开「实况照片合成模式」合成实况）。`;
   }
 }
 
