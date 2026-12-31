@@ -6,12 +6,46 @@ on:
 jobs:
   build:
     runs-on: macos-26-intel
+    timeout-minutes: 20
     steps:
       - name: Checkout repository
         uses: actions/checkout@v5
 
-      - name: Install XcodeGen
-        run: brew list xcodegen >/dev/null 2>&1 || brew install xcodegen
+      - name: Download XcodeGen (skip Homebrew)
+        run: |
+          set -euo pipefail
+          if command -v xcodegen >/dev/null 2>&1; then
+            xcodegen --version
+            exit 0
+          fi
+
+          mkdir -p /tmp/xcodegen-dist
+          if curl -fsSL --retry 3 --retry-delay 2 \
+            "https://github.com/yonaskolb/XcodeGen/releases/latest/download/xcodegen.zip" \
+            -o /tmp/xcodegen.zip \
+            && unzip -q /tmp/xcodegen.zip -d /tmp/xcodegen-dist; then
+            XCODEGEN_BIN=""
+            for candidate in /tmp/xcodegen-dist/xcodegen/bin/xcodegen /tmp/xcodegen-dist/bin/xcodegen; do
+              if [ -f "$candidate" ]; then
+                XCODEGEN_BIN="$candidate"
+                break
+              fi
+            done
+            if [ -z "$XCODEGEN_BIN" ]; then
+              XCODEGEN_BIN=$(find /tmp/xcodegen-dist -type f -name xcodegen -print | awk 'NR==1{print}')
+            fi
+            if [ -n "$XCODEGEN_BIN" ]; then
+              chmod +x "$XCODEGEN_BIN"
+              if "$XCODEGEN_BIN" --version; then
+                echo "$(dirname "$XCODEGEN_BIN")" >> "$GITHUB_PATH"
+                exit 0
+              fi
+            fi
+          fi
+
+          echo "Prebuilt xcodegen unavailable for this runner, falling back to Homebrew..."
+          brew list xcodegen >/dev/null 2>&1 || brew install xcodegen
+          xcodegen --version
 
       - name: Prepare AppIcon asset catalog
         run: |
