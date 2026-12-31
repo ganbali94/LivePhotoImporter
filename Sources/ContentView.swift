@@ -76,24 +76,20 @@ struct ContentView: View {
 
     var body: some View {
         NavigationStack {
-            VStack(spacing: 0) {
-                appHeaderBar
-                List {
-                    wifiSection
-                    receiveAndLiveModeSection
-                    if livePhotoModeEnabled {
-                        importResultSection
-                        if isImporting || progressTotal > 0 || successCount > 0 || !failures.isEmpty {
-                            importProgressSection
-                        }
+            List {
+                wifiSection
+                receiveAndLiveModeSection
+                if livePhotoModeEnabled {
+                    importResultSection
+                    if isImporting || progressTotal > 0 || successCount > 0 || !failures.isEmpty {
+                        importProgressSection
                     }
-                    exportSection
-                    maintenanceSection
                 }
-                .listStyle(.insetGrouped)
-                .compactTopListMargin()
+                exportSection
+                maintenanceSection
             }
-            .background(Color(.systemGroupedBackground).ignoresSafeArea())
+            .listStyle(.insetGrouped)
+            .compactTopListMargin()
             .toolbar(.hidden, for: .navigationBar)
             .sheet(isPresented: $showPhotoPicker) {
                 PhotoLibraryPicker(isPresented: $showPhotoPicker) { localIdentifiers in
@@ -159,9 +155,9 @@ struct ContentView: View {
         }
     }
 
-    // MARK: - 顶部：App 标题栏（独立于 List 之外，避免被分组列表圆角遮罩裁切，且与下方卡片外边框严格左对齐）
+    // MARK: - 顶部：App 标题区（置于首个分组页眉内，随列表自然滚动且不受卡片圆角裁切）
 
-    private var appHeaderBar: some View {
+    private var appHeaderContent: some View {
         HStack(alignment: .center, spacing: 12) {
             ZStack {
                 RoundedRectangle(cornerRadius: 11, style: .continuous)
@@ -202,10 +198,8 @@ struct ContentView: View {
 
             Spacer(minLength: 0)
         }
-        .padding(.horizontal, 16)
-        .padding(.top, 6)
-        .padding(.bottom, 6)
-        .background(Color(.systemGroupedBackground))
+        // 分组页眉默认左缩进约 36pt，左移 8pt 后 40pt 图标中心落在 48pt，与下方 Wi-Fi 图标中线（约 47.7pt）对齐
+        .padding(.leading, -8)
         .accessibilityElement(children: .combine)
         .accessibilityAddTraits(.isHeader)
     }
@@ -276,8 +270,12 @@ struct ContentView: View {
                     .foregroundColor(.red)
             }
         } header: {
-            Text("Wi-Fi 无线传输（双向）")
-                .textCase(nil)
+            VStack(alignment: .leading, spacing: 8) {
+                appHeaderContent
+                Text("Wi-Fi 无线传输（双向）")
+            }
+            .padding(.top, 3)
+            .textCase(nil)
         } footer: {
             Text("手机和 Windows 连同一个 Wi-Fi，开启开关后在电脑 Chrome/Edge 打开上方网址，即可双向互传任意文件，或下载手机导出的文件与照片。")
         }
@@ -1071,11 +1069,12 @@ private struct DocumentPickerPresenter: UIViewControllerRepresentable {
         }
     }
 }
+
 private extension View {
     @ViewBuilder
     func compactTopListMargin() -> some View {
         if #available(iOS 17.0, *) {
-            self.contentMargins(.top, 6, for: .scrollContent)
+            self.contentMargins(.top, 0, for: .scrollContent)
         } else {
             self
         }
