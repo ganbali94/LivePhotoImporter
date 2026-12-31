@@ -270,7 +270,7 @@ struct ContentView: View {
                     .foregroundColor(.red)
             }
         } header: {
-            VStack(alignment: .leading, spacing: 8) {
+            VStack(alignment: .leading, spacing: 16) {
                 appHeaderContent
                 Text("Wi-Fi 无线传输（双向）")
             }

@@ -1050,7 +1050,14 @@ private final class HTTPConnectionHandler {
   progress.paused::-webkit-progress-value{background:#d97706}
   progress::-moz-progress-bar{background:#0a84ff;border-radius:999px}
   progress.paused::-moz-progress-bar{background:#d97706}
-  .log{margin-top:10px;font-size:12px;color:#6b7280;max-height:220px;overflow-y:auto;white-space:pre-line}
+  .log-box{display:none;margin-top:10px;border:1px solid #e5e7eb;border-radius:10px;background:#fafbfc;overflow:hidden}
+  .log-box.show{display:block}
+  .log-head{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:6px 10px;background:#f3f4f6;border-bottom:1px solid #e5e7eb;font-size:12px;color:#4b5563}
+  .log-title{font-weight:600}
+  .log-clear{border:1px solid #d1d5db;background:#fff;color:#4b5563;border-radius:6px;padding:2px 9px;font-size:11.5px;font-weight:500;cursor:pointer;line-height:1.5;transition:background-color .15s,color .15s,border-color .15s}
+  .log-clear:hover:not(:disabled){background:#fee2e2;border-color:#fca5a5;color:#b91c1c}
+  .log-clear:disabled{opacity:.45;cursor:not-allowed}
+  .log{padding:8px 10px;font-size:12px;line-height:1.55;color:#6b7280;max-height:96px;overflow-y:auto;white-space:pre-line}
   .ok{color:#059669;font-weight:600}
   .warn{color:#b45309;font-weight:600}
   .err{color:#dc2626}
@@ -1103,7 +1110,13 @@ private final class HTTPConnectionHandler {
       <input id="inputFiles" type="file" multiple hidden>
       <div class="status" id="status">等待选择文件…</div>
       <progress id="bar" value="0" max="1000"></progress>
-      <div class="log" id="log"></div>
+      <div class="log-box" id="uploadLogBox">
+        <div class="log-head">
+          <span class="log-title" id="uploadLogTitle">上传记录</span>
+          <button class="log-clear" type="button" id="btnClearUploadLog">清除记录</button>
+        </div>
+        <div class="log" id="log"></div>
+      </div>
     </div>
 
     <div class="panel" id="panelDownload">
@@ -1119,7 +1132,13 @@ private final class HTTPConnectionHandler {
 
       <div class="status" id="outboxSummary">正在读取手机待导出列表…</div>
       <progress id="outboxBar" value="0" max="100"></progress>
-      <div class="log" id="outboxLog"></div>
+      <div class="log-box" id="outboxLogBox">
+        <div class="log-head">
+          <span class="log-title" id="outboxLogTitle">下载记录</span>
+          <button class="log-clear" type="button" id="btnClearOutboxLog">清除下载记录</button>
+        </div>
+        <div class="log" id="outboxLog"></div>
+      </div>
       <div class="outbox-list" id="outboxList">
         <div class="empty">暂无待导出文件。请在 iPhone 端添加文件或照片后点击「刷新待导出列表」。</div>
       </div>
@@ -1176,6 +1195,9 @@ const inputFolder = document.getElementById('inputFolder');
 const inputFiles = document.getElementById('inputFiles');
 const statusEl = document.getElementById('status');
 const bar = document.getElementById('bar');
+const uploadLogBox = document.getElementById('uploadLogBox');
+const uploadLogTitle = document.getElementById('uploadLogTitle');
+const btnClearUploadLog = document.getElementById('btnClearUploadLog');
 const logEl = document.getElementById('log');
 
 const btnDirectBatch = document.getElementById('btnDirectBatch');
@@ -1190,6 +1212,9 @@ const btnCopyChromeFlag = document.getElementById('btnCopyChromeFlag');
 const btnCopyOrigin = document.getElementById('btnCopyOrigin');
 const outboxSummary = document.getElementById('outboxSummary');
 const outboxBar = document.getElementById('outboxBar');
+const outboxLogBox = document.getElementById('outboxLogBox');
+const outboxLogTitle = document.getElementById('outboxLogTitle');
+const btnClearOutboxLog = document.getElementById('btnClearOutboxLog');
 const outboxLog = document.getElementById('outboxLog');
 const outboxList = document.getElementById('outboxList');
 
@@ -1257,6 +1282,53 @@ btnCopyEdgeFlag.onclick = () => copyText('edge://flags/#unsafely-treat-insecure-
 btnCopyChromeFlag.onclick = () => copyText('chrome://flags/#unsafely-treat-insecure-origin-as-secure', btnCopyChromeFlag);
 btnCopyOrigin.onclick = () => copyText(location.origin, btnCopyOrigin);
 
+let uploadLogCount = 0;
+let outboxLogCount = 0;
+
+function resetUploadLog() {
+  uploadLogCount = 0;
+  logEl.textContent = '';
+  uploadLogTitle.textContent = '上传记录';
+  uploadLogBox.classList.remove('show');
+}
+
+function appendUploadLog(line) {
+  uploadLogCount++;
+  uploadLogTitle.textContent = `上传记录（${uploadLogCount} 条）`;
+  uploadLogBox.classList.add('show');
+  logEl.textContent += line + '\n';
+  logEl.scrollTop = logEl.scrollHeight;
+}
+
+function resetOutboxLog() {
+  outboxLogCount = 0;
+  outboxLog.textContent = '';
+  outboxLogTitle.textContent = '下载记录';
+  outboxLogBox.classList.remove('show');
+}
+
+function appendOutboxLog(line) {
+  outboxLogCount++;
+  outboxLogTitle.textContent = `下载记录（${outboxLogCount} 条）`;
+  outboxLogBox.classList.add('show');
+  outboxLog.textContent += line + '\n';
+  outboxLog.scrollTop = outboxLog.scrollHeight;
+}
+
+btnClearUploadLog.onclick = () => {
+  if (isUploading) return;
+  resetUploadLog();
+  bar.style.display = 'none';
+  bar.value = 0;
+};
+
+btnClearOutboxLog.onclick = () => {
+  if (isBatchDownloading) return;
+  resetOutboxLog();
+  outboxBar.style.display = 'none';
+  outboxBar.value = 0;
+};
+
 function syncUploadButtons() {
   btnFolder.disabled = isDisconnected || isUploading;
   btnFiles.disabled = isDisconnected || isUploading;
@@ -1264,6 +1336,7 @@ function syncUploadButtons() {
   btnStopUpload.style.display = isUploading ? 'inline-flex' : 'none';
   btnPauseUpload.disabled = isDisconnected && !uploadPaused;
   btnStopUpload.disabled = false;
+  btnClearUploadLog.disabled = isUploading;
 
   if (uploadPaused) {
     btnPauseUpload.textContent = '继续';
@@ -1290,6 +1363,7 @@ function syncDownloadButtons() {
     btnZipAll.classList.remove('disabled');
   }
   btnCancelDownload.style.display = isBatchDownloading ? 'inline-flex' : 'none';
+  btnClearOutboxLog.disabled = isBatchDownloading;
 }
 
 function setDisconnectedState(disconnected, message) {
@@ -1539,7 +1613,7 @@ async function uploadList(allFiles) {
   bar.style.display = 'block';
   bar.max = 1000;
   bar.value = 0;
-  logEl.textContent = '';
+  resetUploadLog();
 
   let speedSamples = [];
   let smoothedBps = 0;
@@ -1643,8 +1717,7 @@ async function uploadList(allFiles) {
         // 真实网络/写入失败：清理手机端未完成的临时文件
         await cleanupServerTemp(folder, uploadId);
         fail++;
-        logEl.textContent += `✗ ${displayName}（${e && e.message ? e.message : '上传失败'}）\n`;
-        logEl.scrollTop = logEl.scrollHeight;
+        appendUploadLog(`✗ ${displayName}（${e && e.message ? e.message : '上传失败'}）`);
         break;
       }
     }
@@ -1652,8 +1725,7 @@ async function uploadList(allFiles) {
     if (uploadStopped) {
       if (!fileDone) {
         await cleanupServerTemp(folder, uploadId);
-        logEl.textContent += `— 已停止：${displayName}\n`;
-        logEl.scrollTop = logEl.scrollHeight;
+        appendUploadLog(`— 已停止：${displayName}`);
       }
       break;
     }
@@ -1661,8 +1733,7 @@ async function uploadList(allFiles) {
     if (fileDone) {
       ok++;
       completedBytesAll += f.size;
-      logEl.textContent += `✓ ${displayName}（${formatSize(f.size)}）\n`;
-      logEl.scrollTop = logEl.scrollHeight;
+      appendUploadLog(`✓ ${displayName}（${formatSize(f.size)}）`);
     }
   }
 
@@ -1744,12 +1815,12 @@ btnDirectBatch.onclick = async () => {
   outboxBar.style.display = 'block';
   outboxBar.max = items.length;
   outboxBar.value = 0;
-  outboxLog.textContent = '';
+  resetOutboxLog();
 
   let triggered = 0;
   for (let i = 0; i < items.length; i++) {
     if (cancelBatchFlag) {
-      outboxLog.textContent += '— 已停止触发后续下载 —\n';
+      appendOutboxLog('— 已停止触发后续下载 —');
       break;
     }
     const item = items[i];
@@ -1764,9 +1835,8 @@ btnDirectBatch.onclick = async () => {
     document.body.removeChild(a);
 
     triggered++;
-    outboxLog.textContent += `↓ 已开始下载：${item.path}\n`;
+    appendOutboxLog(`↓ 已开始下载：${item.path}`);
     outboxBar.value = i + 1;
-    outboxLog.scrollTop = outboxLog.scrollHeight;
 
     if (i < items.length - 1) {
       await new Promise(r => setTimeout(r, 450));
@@ -1805,7 +1875,7 @@ btnDownloadDir.onclick = async () => {
   outboxBar.style.display = 'block';
   outboxBar.max = items.length;
   outboxBar.value = 0;
-  outboxLog.textContent = '';
+  resetOutboxLog();
 
   const groupCache = new Map();
   const stemExtMap = new Map();
@@ -1822,7 +1892,7 @@ btnDownloadDir.onclick = async () => {
   let ok = 0, fail = 0;
   for (let i = 0; i < items.length; i++) {
     if (cancelBatchFlag) {
-      outboxLog.textContent += '— 已手动取消剩余下载 —\n';
+      appendOutboxLog('— 已手动取消剩余下载 —');
       break;
     }
 
@@ -1892,22 +1962,21 @@ btnDownloadDir.onclick = async () => {
       currentDownloadController = null;
 
       ok++;
-      outboxLog.textContent += `✓ ${item.path}${renamedNote}\n`;
+      appendOutboxLog(`✓ ${item.path}${renamedNote}`);
     } catch (e) {
       currentDownloadController = null;
       if (writable) {
         try { await writable.abort(); } catch (_) {}
       }
       if (cancelBatchFlag && e && e.name === 'AbortError') {
-        outboxLog.textContent += `— 已取消：${item.path}\n`;
+        appendOutboxLog(`— 已取消：${item.path}`);
         break;
       }
       fail++;
-      outboxLog.textContent += `✗ ${item.path}（${e && e.message ? e.message : '写入失败'}）\n`;
+      appendOutboxLog(`✗ ${item.path}（${e && e.message ? e.message : '写入失败'}）`);
     }
 
     outboxBar.value = i + 1;
-    outboxLog.scrollTop = outboxLog.scrollHeight;
   }
 
   isBatchDownloading = false;
