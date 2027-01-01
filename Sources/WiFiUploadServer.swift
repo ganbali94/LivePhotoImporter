@@ -1487,15 +1487,12 @@ private final class HTTPConnectionHandler {
   .banner{display:none;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;border-radius:10px;padding:9px 14px;margin-bottom:14px;font-size:12.5px;line-height:1.55}
   .banner.show{display:flex}
   .banner.mode-bg{background:#fffbeb;border:1px solid #fde68a;color:#92400e}
-  .banner.mode-stopped{background:#f8fafc;border:1px solid #cbd5e1;color:#475569}
-  .banner.mode-error{background:#fef2f2;border:1px solid #fecaca;color:#991b1b;border-radius:12px;padding:11px 15px;font-size:13px}
+  .banner.mode-stopped,.banner.mode-error{background:#fef2f2;border:1px solid #fecaca;color:#991b1b;border-radius:12px;padding:11px 15px;font-size:13px}
   .banner-msg{flex:1;min-width:200px;font-weight:400}
-  .banner.mode-error .banner-msg{font-weight:500}
+  .banner.mode-stopped .banner-msg,.banner.mode-error .banner-msg{font-weight:500}
   .banner-btn{display:none;border-radius:8px;padding:6px 13px;font-size:12.5px;font-weight:600;cursor:pointer;white-space:nowrap;transition:background-color .15s,border-color .15s,opacity .15s}
-  .banner.mode-stopped .banner-btn{display:inline-flex;align-items:center;background:#fff;color:#334155;border:1px solid #cbd5e1}
-  .banner.mode-stopped .banner-btn:hover:not(:disabled){background:#f1f5f9;border-color:#94a3b8}
-  .banner.mode-error .banner-btn{display:inline-flex;align-items:center;background:#dc2626;color:#fff;border:0;padding:7px 14px}
-  .banner.mode-error .banner-btn:hover:not(:disabled){background:#b91c1c}
+  .banner.mode-stopped .banner-btn,.banner.mode-error .banner-btn{display:inline-flex;align-items:center;background:#dc2626;color:#fff;border:0;padding:7px 14px}
+  .banner.mode-stopped .banner-btn:hover:not(:disabled),.banner.mode-error .banner-btn:hover:not(:disabled){background:#b91c1c}
   .banner-btn:disabled{opacity:.55;cursor:not-allowed}
   .tabs{display:flex;gap:8px;margin-bottom:16px;background:#e5e7eb;padding:4px;border-radius:12px}
   .tab{flex:1;border:0;background:transparent;padding:10px 12px;border-radius:9px;font-size:14px;font-weight:600;color:#4b5563;cursor:pointer;transition:.15s}
