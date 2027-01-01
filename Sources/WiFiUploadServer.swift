@@ -903,51 +903,83 @@ private final class HTTPConnectionHandler {
         header += "Cache-Control: no-store\r\n"
         header += "\r\n"
 
+        if sizeNum == 0 {
+            connection.send(
+                content: Data(header.utf8),
+                contentContext: .finalMessage,
+                isComplete: true,
+                completion: .contentProcessed { [weak self] error in
+                    guard let self = self, !self.closed else { return }
+                    if error == nil {
+                        self.onMarkDownloaded([fingerprint])
+                        self.onDownloadActivity("电脑已下载完成：\(fileName)")
+                        self.queue.asyncAfter(deadline: .now() + 0.15) { [weak self] in
+                            self?.cleanupAndFinish(deleteTemp: false)
+                        }
+                    } else {
+                        self.cleanupAndFinish(deleteTemp: false)
+                    }
+                }
+            )
+            return
+        }
+
         connection.send(content: Data(header.utf8), completion: .contentProcessed { [weak self] error in
             guard let self = self, !self.closed else { return }
             if error != nil {
                 self.cleanupAndFinish(deleteTemp: true)
                 return
             }
-            self.streamSingleFileNextChunk(fileName: fileName, fingerprint: fingerprint)
+            self.streamSingleFileNextChunk(fileName: fileName, fingerprint: fingerprint, remaining: sizeNum)
         })
     }
 
-    private func streamSingleFileNextChunk(fileName: String, fingerprint: String) {
+    private func streamSingleFileNextChunk(fileName: String, fingerprint: String, remaining: UInt64) {
         guard !closed, let handle = readHandle else {
             cleanupAndFinish(deleteTemp: true)
             return
         }
 
+        let toRead = Int(min(UInt64(Self.streamChunkSize), remaining))
         do {
-            if let chunk = try handle.read(upToCount: Self.streamChunkSize), !chunk.isEmpty {
-                connection.send(content: chunk, completion: .contentProcessed { [weak self] error in
-                    guard let self = self, !self.closed else { return }
-                    if error != nil {
-                        self.cleanupAndFinish(deleteTemp: true)
-                    } else {
-                        self.streamSingleFileNextChunk(fileName: fileName, fingerprint: fingerprint)
-                    }
-                })
-            } else {
-                // 最后一个字节已送达传输层，发送优雅 FIN 并在确认完成后标记为已下载
-                connection.send(
-                    content: nil,
-                    contentContext: .finalMessage,
-                    isComplete: true,
-                    completion: .contentProcessed { [weak self] error in
-                        guard let self = self, !self.closed else { return }
-                        if error == nil {
-                            self.onMarkDownloaded([fingerprint])
-                            self.onDownloadActivity("电脑已下载完成：\(fileName)")
-                            self.queue.asyncAfter(deadline: .now() + 0.15) { [weak self] in
-                                self?.cleanupAndFinish(deleteTemp: false)
+            if toRead > 0, let chunk = try handle.read(upToCount: toRead), !chunk.isEmpty {
+                let nextRemaining = remaining - UInt64(chunk.count)
+                if nextRemaining == 0 {
+                    // 最后一块数据随优雅 FIN 一起发出，避免浏览器收到 Content-Length 后立刻关连接导致漏标已下载
+                    connection.send(
+                        content: chunk,
+                        contentContext: .finalMessage,
+                        isComplete: true,
+                        completion: .contentProcessed { [weak self] error in
+                            guard let self = self, !self.closed else { return }
+                            if error == nil {
+                                self.onMarkDownloaded([fingerprint])
+                                self.onDownloadActivity("电脑已下载完成：\(fileName)")
+                                self.queue.asyncAfter(deadline: .now() + 0.15) { [weak self] in
+                                    self?.cleanupAndFinish(deleteTemp: false)
+                                }
+                            } else {
+                                self.cleanupAndFinish(deleteTemp: false)
                             }
-                        } else {
-                            self.cleanupAndFinish(deleteTemp: false)
                         }
-                    }
-                )
+                    )
+                } else {
+                    connection.send(content: chunk, completion: .contentProcessed { [weak self] error in
+                        guard let self = self, !self.closed else { return }
+                        if error != nil {
+                            self.cleanupAndFinish(deleteTemp: true)
+                        } else {
+                            self.streamSingleFileNextChunk(fileName: fileName, fingerprint: fingerprint, remaining: nextRemaining)
+                        }
+                    })
+                }
+            } else {
+                // 兜底：若文件在读取过程中提前到达 EOF
+                if remaining == 0 {
+                    self.onMarkDownloaded([fingerprint])
+                    self.onDownloadActivity("电脑已下载完成：\(fileName)")
+                }
+                cleanupAndFinish(deleteTemp: false)
             }
         } catch {
             cleanupAndFinish(deleteTemp: true)
@@ -1458,15 +1490,15 @@ private final class HTTPConnectionHandler {
     </div>
 
     <div class="panel" id="panelDownload">
-      <p class="desc">在 iPhone「手机 → 电脑」选好文件或照片后，可在此<b>打包下载 .zip</b> 或<b>直接逐个下载</b>；已下载的文件会自动归入下方「已下载」区，不重复下载。</p>
+      <p class="desc">在 iPhone「手机 → 电脑」选好文件或照片后，可在此<b>打包全部下载 (.zip)</b> 或<b>一键逐个下载</b>；已下载的文件会自动归入下方「已下载」区，不重复下载。</p>
       <div class="btns">
-        <a class="btn emerald disabled" id="btnZipAll" href="/download-all.zip?scope=pending">打包下载全部 (.zip)</a>
-        <button class="btn" id="btnDirectBatch" disabled>直接逐个下载</button>
+        <a class="btn emerald disabled" id="btnZipAll" href="/download-all.zip?scope=pending" download>打包全部下载 (.zip)</a>
+        <button class="btn" id="btnDirectBatch" disabled>一键逐个下载</button>
         <button class="btn cyan" id="btnDownloadDir" style="display:none" disabled>选目录下载</button>
         <button class="btn indigo" id="btnRefreshOutbox">刷新待导出列表</button>
         <button class="btn danger" id="btnCancelDownload" style="display:none">取消下载</button>
       </div>
-      <p class="dl-hint">提示：直接逐个下载时，若地址栏弹出「允许下载多个文件」，点「允许」即可免解压存入默认「下载」目录。</p>
+      <p class="dl-hint">提示：一键逐个下载时，若地址栏弹出「允许下载多个文件」，点「允许」即可免解压存入默认「下载」目录。</p>
 
       <div class="status" id="outboxSummary">正在读取手机待导出列表…</div>
       <progress id="outboxBar" value="0" max="100"></progress>
@@ -1612,7 +1644,7 @@ let pendingSSERefresh = false;
 let sse = null;
 let pageUnloading = false;
 
-window.addEventListener('beforeunload', () => {
+window.addEventListener('pagehide', () => {
   pageUnloading = true;
   if (activeUploadXHR) {
     try { activeUploadXHR.abort(); } catch (_) {}
@@ -1728,8 +1760,20 @@ btnResetDownloaded.onclick = async () => {
 btnZipAll.onclick = e => {
   if (isDisconnected || isBatchDownloading || pendingFilesData.length === 0) {
     e.preventDefault();
+    return;
   }
+  if (!sse && !isDisconnected) connectSSE();
 };
+
+pendingList.addEventListener('click', e => {
+  const link = e.target.closest('a.dl-link');
+  if (!link) return;
+  if (isDisconnected) {
+    e.preventDefault();
+    return;
+  }
+  if (!sse) connectSSE();
+});
 
 function syncUploadButtons() {
   btnFolder.disabled = isDisconnected || isUploading;
@@ -1763,13 +1807,12 @@ function syncDownloadButtons() {
   btnRefreshOutbox.disabled = isDisconnected || isBatchDownloading;
   btnResetDownloaded.disabled = isDisconnected || isBatchDownloading || doneCount === 0;
 
+  btnZipAll.textContent = '打包全部下载 (.zip)';
   if (doneCount > 0 && pendingCount > 0) {
-    btnZipAll.textContent = '打包下载未下载 (.zip)';
-    btnDirectBatch.textContent = `直接逐个下载 (${pendingCount})`;
+    btnDirectBatch.textContent = `一键逐个下载 (${pendingCount})`;
     btnDownloadDir.textContent = `选目录下载 (${pendingCount})`;
   } else {
-    btnZipAll.textContent = '打包下载全部 (.zip)';
-    btnDirectBatch.textContent = '直接逐个下载';
+    btnDirectBatch.textContent = '一键逐个下载';
     btnDownloadDir.textContent = '选目录下载';
   }
 
@@ -2477,7 +2520,7 @@ function renderOutboxData(data, autoFocusIfReady) {
       return `<div class="row">
         <span class="row-name" title="${escapeHTML(item.path)}">${escapeHTML(item.path)}</span>
         <span class="row-size">${formatSize(item.size)}</span>
-        <a class="dl-link" href="${dlUrl}">下载</a>
+        <a class="dl-link" href="${dlUrl}" download="${escapeHTML(item.name || item.path.split('/').pop())}">下载</a>
       </div>`;
     }).join('');
   }
@@ -2493,7 +2536,7 @@ function renderOutboxData(data, autoFocusIfReady) {
         <span class="row-name" title="${escapeHTML(item.path)}">${escapeHTML(item.path)}</span>
         <span class="done-tag">已下载</span>
         <span class="row-size">${formatSize(item.size)}</span>
-        <a class="dl-link redl" href="${dlUrl}">重新下载</a>
+        <a class="dl-link redl" href="${dlUrl}" download="${escapeHTML(item.name || item.path.split('/').pop())}">重新下载</a>
       </div>`;
     }).join('');
   } else {

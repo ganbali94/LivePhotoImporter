@@ -3,6 +3,7 @@ import Photos
 import PhotosUI
 import UniformTypeIdentifiers
 import UIKit
+import CryptoKit
 
 private enum ScanMode {
     case folder(URL)
@@ -836,35 +837,130 @@ struct ContentView: View {
 
     private func handlePickedPhotoIdentifiers(_ localIdentifiers: [String]) {
         guard !localIdentifiers.isEmpty else { return }
+        // 先去除同一次选择中的重复标识符
+        var seenIDs = Set<String>()
+        let uniqueIdentifiers = localIdentifiers.filter { seenIDs.insert($0).inserted }
+
         isPreparingExport = true
         exportProgressCurrent = 0
-        exportProgressTotal = localIdentifiers.count
-        exportCurrentName = ""
+        exportProgressTotal = uniqueIdentifiers.count
+        exportCurrentName = "正在检查重复项…"
         exportStatusMessage = nil
         exportFailures = []
 
         Task {
-            let result = await Task.detached(priority: .userInitiated) {
-                await LivePhotoEngine.exportPhotoAssetsToOutbox(localIdentifiers: localIdentifiers) { cur, tot, name in
-                    Task { @MainActor in
-                        self.exportProgressCurrent = cur
-                        self.exportProgressTotal = tot
-                        self.exportCurrentName = name
+            let outcome = await Task.detached(priority: .userInitiated) { () -> (addedFiles: Int, addedLivePairs: Int, skippedDuplicates: Int, skippedByLimited: Int, failures: [ImportFailure]) in
+                let initialSummary = LivePhotoEngine.listOutboxSummary()
+                var knownFiles: [String: StoredFileItem] = Dictionary(
+                    uniqueKeysWithValues: initialSummary.files.map { ($0.relativePath, $0) }
+                )
+                var knownBySize = OutboxDeduplicator.buildSizeIndex(from: initialSummary.files)
+                var hashCache: [String: String] = [:]
+                var photoMap = OutboxDeduplicator.pruneAndLoadPhotoMap(existingPaths: Set(knownFiles.keys))
+
+                // 第一层去重：通过相册 localIdentifier 秒级拦截已存在于待导出区的照片（零磁盘写入）
+                var idsToExport: [String] = []
+                var skippedDuplicates = 0
+                for id in uniqueIdentifiers {
+                    if photoMap[id] != nil {
+                        skippedDuplicates += 1
+                    } else {
+                        idsToExport.append(id)
                     }
                 }
+
+                guard !idsToExport.isEmpty else {
+                    OutboxDeduplicator.savePhotoMap(photoMap)
+                    return (0, 0, skippedDuplicates, 0, [])
+                }
+
+                await MainActor.run {
+                    self.exportProgressCurrent = 0
+                    self.exportProgressTotal = idsToExport.count
+                }
+
+                var addedFiles = 0
+                var addedLivePairs = 0
+                var skippedByLimited = 0
+                var allFailures: [ImportFailure] = []
+
+                for (index, id) in idsToExport.enumerated() {
+                    let stepResult = await LivePhotoEngine.exportPhotoAssetsToOutbox(localIdentifiers: [id]) { _, _, name in
+                        Task { @MainActor in
+                            self.exportProgressCurrent = index + 1
+                            self.exportProgressTotal = idsToExport.count
+                            self.exportCurrentName = name
+                        }
+                    }
+
+                    skippedByLimited += stepResult.skippedByLimitedPermission
+                    allFailures.append(contentsOf: stepResult.failures)
+
+                    let afterSummary = LivePhotoEngine.listOutboxSummary()
+                    let newlyAdded = afterSummary.files.filter { knownFiles[$0.relativePath] == nil }
+
+                    guard !newlyAdded.isEmpty else { continue }
+
+                    // 第二层去重：按文件大小 + SHA-256 兜底（防止旧版本已导出文件或相册重复副本产生 _2 文件）
+                    var matchedExistingPaths: [String] = []
+                    var allMatchedExisting = true
+                    for newItem in newlyAdded {
+                        if let existingPath = OutboxDeduplicator.findMatchingExistingPath(
+                            for: newItem,
+                            existingBySize: knownBySize,
+                            hashCache: &hashCache
+                        ) {
+                            matchedExistingPaths.append(existingPath)
+                        } else {
+                            allMatchedExisting = false
+                            break
+                        }
+                    }
+
+                    if allMatchedExisting && !matchedExistingPaths.isEmpty {
+                        for dupItem in newlyAdded {
+                            try? LivePhotoEngine.removeStoredFile(dupItem)
+                        }
+                        photoMap[id] = matchedExistingPaths
+                        skippedDuplicates += 1
+                    } else {
+                        for newItem in newlyAdded {
+                            knownFiles[newItem.relativePath] = newItem
+                            knownBySize[newItem.sizeBytes, default: []].append(newItem)
+                        }
+                        photoMap[id] = newlyAdded.map { $0.relativePath }
+                        addedFiles += newlyAdded.count
+                        addedLivePairs += stepResult.livePhotoPairCount
+                    }
+                }
+
+                OutboxDeduplicator.savePhotoMap(photoMap)
+                return (addedFiles, addedLivePairs, skippedDuplicates, skippedByLimited, allFailures)
             }.value
 
             isPreparingExport = false
             exportCurrentName = ""
-            exportFailures = result.failures
+            exportFailures = outcome.failures
 
-            var msg = "已准备好 \(result.exportedFileCount) 个文件"
-            if result.livePhotoPairCount > 0 {
-                msg += "（含 \(result.livePhotoPairCount) 组实况原片双文件）"
+            var msg: String
+            if outcome.addedFiles == 0 && outcome.skippedDuplicates > 0 && outcome.failures.isEmpty {
+                msg = "所选 \(outcome.skippedDuplicates) 项均已在待导出区，已自动跳过重复项。"
+            } else {
+                msg = "已新增 \(outcome.addedFiles) 个文件"
+                var details: [String] = []
+                if outcome.addedLivePairs > 0 {
+                    details.append("含 \(outcome.addedLivePairs) 组实况原片双文件")
+                }
+                if outcome.skippedDuplicates > 0 {
+                    details.append("已自动跳过 \(outcome.skippedDuplicates) 项重复")
+                }
+                if !details.isEmpty {
+                    msg += "（" + details.joined(separator: "，") + "）"
+                }
+                msg += "。请开启顶部 Wi-Fi 开关并在电脑浏览器下载。"
             }
-            msg += "。请开启顶部 Wi-Fi 开关并在电脑浏览器下载。"
-            if result.skippedByLimitedPermission > 0 {
-                msg += " 另有 \(result.skippedByLimitedPermission) 项因「照片」为受限访问未能读取，请到系统设置改为“完全访问”。"
+            if outcome.skippedByLimited > 0 {
+                msg += " 另有 \(outcome.skippedByLimited) 项因「照片」为受限访问未能读取，请到系统设置改为“完全访问”。"
             }
             exportStatusMessage = msg
             refreshOutboxState()
@@ -878,25 +974,105 @@ struct ContentView: View {
             isPreparingExport = true
             exportProgressCurrent = 0
             exportProgressTotal = urls.count
-            exportCurrentName = ""
+            exportCurrentName = "正在检查重复文件…"
             exportStatusMessage = nil
             exportFailures = []
 
             Task {
-                let batch = await Task.detached(priority: .userInitiated) {
-                    LivePhotoEngine.copyFilesToOutbox(urls: urls) { cur, tot, name in
+                let outcome = await Task.detached(priority: .userInitiated) { () -> (addedFiles: Int, skippedDuplicates: Int, failures: [ImportFailure]) in
+                    let initialSummary = LivePhotoEngine.listOutboxSummary()
+                    let existingBySize = OutboxDeduplicator.buildSizeIndex(from: initialSummary.files)
+                    var existingHashCache: [String: String] = [:]
+                    var batchURLsBySize: [Int64: [URL]] = [:]
+                    var batchHashCache: [String: String] = [:]
+
+                    var urlsToCopy: [URL] = []
+                    var skippedDuplicates = 0
+
+                    let accessed = LivePhotoEngine.beginSecurityAccess(for: urls)
+                    for url in urls {
+                        let resValues = try? url.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey])
+                        if resValues?.isRegularFile == true, let rawSize = resValues?.fileSize {
+                            let fileSize = Int64(rawSize)
+                            let sameSizeExisting = existingBySize[fileSize] ?? []
+                            let sameSizeBatch = batchURLsBySize[fileSize] ?? []
+
+                            if !sameSizeExisting.isEmpty || !sameSizeBatch.isEmpty {
+                                if let newHash = OutboxDeduplicator.sha256Hex(of: url) {
+                                    var isDup = false
+                                    for item in sameSizeExisting {
+                                        let h: String?
+                                        if let cached = existingHashCache[item.relativePath] {
+                                            h = cached
+                                        } else {
+                                            let computed = OutboxDeduplicator.sha256Hex(of: item.fileURL)
+                                            if let c = computed { existingHashCache[item.relativePath] = c }
+                                            h = computed
+                                        }
+                                        if h == newHash {
+                                            isDup = true
+                                            break
+                                        }
+                                    }
+                                    if !isDup {
+                                        for prevURL in sameSizeBatch {
+                                            let key = prevURL.path
+                                            let h: String?
+                                            if let cached = batchHashCache[key] {
+                                                h = cached
+                                            } else {
+                                                let computed = OutboxDeduplicator.sha256Hex(of: prevURL)
+                                                if let c = computed { batchHashCache[key] = c }
+                                                h = computed
+                                            }
+                                            if h == newHash {
+                                                isDup = true
+                                                break
+                                            }
+                                        }
+                                    }
+                                    if isDup {
+                                        skippedDuplicates += 1
+                                        continue
+                                    }
+                                    batchHashCache[url.path] = newHash
+                                }
+                            }
+                            batchURLsBySize[fileSize, default: []].append(url)
+                        }
+                        urlsToCopy.append(url)
+                    }
+                    LivePhotoEngine.endSecurityAccess(for: accessed)
+
+                    guard !urlsToCopy.isEmpty else {
+                        return (0, skippedDuplicates, [])
+                    }
+
+                    await MainActor.run {
+                        self.exportProgressCurrent = 0
+                        self.exportProgressTotal = urlsToCopy.count
+                    }
+
+                    let batch = LivePhotoEngine.copyFilesToOutbox(urls: urlsToCopy) { cur, tot, name in
                         Task { @MainActor in
                             self.exportProgressCurrent = cur
                             self.exportProgressTotal = tot
                             self.exportCurrentName = name
                         }
                     }
+                    return (batch.exportedFileCount, skippedDuplicates, batch.failures)
                 }.value
 
                 isPreparingExport = false
                 exportCurrentName = ""
-                exportFailures = batch.failures
-                exportStatusMessage = "已添加 \(batch.exportedFileCount) 个文件到待导出区，请在电脑浏览器下载。"
+                exportFailures = outcome.failures
+                if outcome.addedFiles == 0 && outcome.skippedDuplicates > 0 && outcome.failures.isEmpty {
+                    exportStatusMessage = "所选 \(outcome.skippedDuplicates) 个文件均已在待导出区，已自动跳过重复项。"
+                } else if outcome.skippedDuplicates > 0 {
+                    exportStatusMessage = "已新增 \(outcome.addedFiles) 个文件到待导出区（已自动跳过 \(outcome.skippedDuplicates) 个重复文件），请在电脑浏览器下载。"
+                } else {
+                    exportStatusMessage = "已添加 \(outcome.addedFiles) 个文件到待导出区，请在电脑浏览器下载。"
+                }
                 refreshOutboxState()
             }
         case .failure(let error):
@@ -907,6 +1083,7 @@ struct ContentView: View {
     private func deleteSingleOutboxFile(_ item: StoredFileItem) {
         do {
             try LivePhotoEngine.removeStoredFile(item)
+            OutboxDeduplicator.removePhotoMappings(referencing: item.relativePath)
             refreshOutboxState()
         } catch {
             exportStatusMessage = "删除待导出文件失败：\(error.localizedDescription)"
@@ -934,6 +1111,7 @@ struct ContentView: View {
     private func clearOutbox() {
         do {
             let removed = try LivePhotoEngine.clearOutboxDirectory()
+            OutboxDeduplicator.clearPhotoMap()
             cleanupMessage = "已清空待导出区，共删除 \(removed) 个文件。"
             exportStatusMessage = nil
             exportFailures = []
@@ -1078,5 +1256,103 @@ private extension View {
         } else {
             self
         }
+    }
+}
+private enum OutboxDeduplicator {
+    private static let photoMapKey = "WiFiOutboxExportedPhotoMap_v1"
+
+    static func pruneAndLoadPhotoMap(existingPaths: Set<String>) -> [String: [String]] {
+        guard let raw = UserDefaults.standard.dictionary(forKey: photoMapKey) as? [String: [String]] else {
+            return [:]
+        }
+        var pruned: [String: [String]] = [:]
+        for (id, paths) in raw {
+            if !paths.isEmpty && paths.allSatisfy({ existingPaths.contains($0) }) {
+                pruned[id] = paths
+            }
+        }
+        if pruned.count != raw.count {
+            UserDefaults.standard.set(pruned, forKey: photoMapKey)
+        }
+        return pruned
+    }
+
+    static func savePhotoMap(_ map: [String: [String]]) {
+        UserDefaults.standard.set(map, forKey: photoMapKey)
+    }
+
+    static func removePhotoMappings(referencing relativePath: String) {
+        guard var raw = UserDefaults.standard.dictionary(forKey: photoMapKey) as? [String: [String]] else {
+            return
+        }
+        let before = raw.count
+        raw = raw.filter { !$0.value.contains(relativePath) }
+        if raw.count != before {
+            UserDefaults.standard.set(raw, forKey: photoMapKey)
+        }
+    }
+
+    static func clearPhotoMap() {
+        UserDefaults.standard.removeObject(forKey: photoMapKey)
+    }
+
+    static func buildSizeIndex(from items: [StoredFileItem]) -> [Int64: [StoredFileItem]] {
+        var index: [Int64: [StoredFileItem]] = [:]
+        for item in items {
+            index[item.sizeBytes, default: []].append(item)
+        }
+        return index
+    }
+
+    static func findMatchingExistingPath(
+        for newItem: StoredFileItem,
+        existingBySize: [Int64: [StoredFileItem]],
+        hashCache: inout [String: String]
+    ) -> String? {
+        guard let candidates = existingBySize[newItem.sizeBytes], !candidates.isEmpty else {
+            return nil
+        }
+        guard let newHash = sha256Hex(of: newItem.fileURL) else {
+            return nil
+        }
+        for existing in candidates {
+            let existingHash: String?
+            if let cached = hashCache[existing.relativePath] {
+                existingHash = cached
+            } else {
+                let computed = sha256Hex(of: existing.fileURL)
+                if let c = computed {
+                    hashCache[existing.relativePath] = c
+                }
+                existingHash = computed
+            }
+            if existingHash == newHash {
+                return existing.relativePath
+            }
+        }
+        return nil
+    }
+
+    static func sha256Hex(of url: URL) -> String? {
+        guard let handle = try? FileHandle(forReadingFrom: url) else {
+            return nil
+        }
+        defer { try? handle.close() }
+
+        var hasher = SHA256()
+        while true {
+            let chunk: Data?
+            do {
+                chunk = try handle.read(upToCount: 262_144)
+            } catch {
+                return nil
+            }
+            guard let data = chunk, !data.isEmpty else {
+                break
+            }
+            hasher.update(data: data)
+        }
+        let digest = hasher.finalize()
+        return digest.map { String(format: "%02x", $0) }.joined()
     }
 }
