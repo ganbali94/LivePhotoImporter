@@ -88,6 +88,7 @@ struct ContentView: View {
                     }
                 }
                 exportSection
+                pendingExportSection
                 maintenanceSection
             }
             .listStyle(.insetGrouped)
@@ -482,7 +483,7 @@ struct ContentView: View {
         }
     }
 
-    // MARK: - 手机 -> 电脑：无线导出到电脑
+    // MARK: - 手机 -> 电脑：选取导出文件
 
     private var exportSection: some View {
         Section {
@@ -524,23 +525,53 @@ struct ContentView: View {
                 }
             }
 
-            LabeledContent(
-                "待电脑下载",
-                value: outboxFiles.isEmpty
-                    ? "0 个文件"
-                    : "\(outboxFiles.count) 个（\(LivePhotoEngine.formatByteSize(outboxTotalBytes))）"
-            )
-
-            if outboxLivePairCount > 0 {
-                LabeledContent("其中实况原片配对", value: "\(outboxLivePairCount) 组")
+            if let exportStatusMessage = exportStatusMessage {
+                Text(exportStatusMessage)
+                    .font(.caption)
+                    .foregroundColor(.secondary)
             }
 
-            if !outboxFiles.isEmpty {
+            if !exportFailures.isEmpty {
+                ForEach(exportFailures) { failure in
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("导出准备失败：\(failure.name)")
+                            .font(.caption)
+                            .foregroundColor(.red)
+                        Text(failure.reason)
+                            .font(.caption2)
+                            .foregroundColor(.secondary)
+                    }
+                }
+            }
+        } header: {
+            Text("手机 → 电脑：无线导出到电脑")
+        }
+    }
+
+    // MARK: - 待电脑下载（独立分组查看目录与清单）
+
+    private var outboxHeaderSummaryText: String {
+        if outboxFiles.isEmpty {
+            return "0 个文件"
+        }
+        let sizeText = LivePhotoEngine.formatByteSize(outboxTotalBytes)
+        if outboxLivePairCount > 0 {
+            return "\(outboxFiles.count) 个（\(sizeText) · \(outboxLivePairCount) 组实况）"
+        }
+        return "\(outboxFiles.count) 个（\(sizeText)）"
+    }
+
+    private var pendingExportSection: some View {
+        Section {
+            if outboxFiles.isEmpty {
+                Text("暂无待导出文件")
+                    .foregroundColor(.secondary)
+            } else {
                 Button {
                     openWiFiOutboxInFilesApp()
                 } label: {
                     HStack {
-                        Label("查看待导出文件夹（\(outboxFiles.count) 个）", systemImage: "folder")
+                        Label("查看待导出文件夹", systemImage: "folder")
                         Spacer()
                         Image(systemName: "arrow.up.forward.square")
                             .font(.subheadline)
@@ -557,7 +588,7 @@ struct ContentView: View {
                         .foregroundColor(.secondary)
                 }
 
-                DisclosureGroup("待导出文件列表（\(outboxFiles.count) 个）", isExpanded: $showOutboxList) {
+                DisclosureGroup(isExpanded: $showOutboxList) {
                     let visibleRows = min(outboxFiles.count, 5)
                     let listHeight = CGFloat(visibleRows) * 46
                     ScrollView {
@@ -567,6 +598,7 @@ struct ContentView: View {
                                     VStack(alignment: .leading, spacing: 2) {
                                         Text(item.relativePath)
                                             .font(.caption)
+                                            .foregroundColor(.primary)
                                             .lineLimit(1)
                                         Text(LivePhotoEngine.formatByteSize(item.sizeBytes))
                                             .font(.caption2)
@@ -593,29 +625,18 @@ struct ContentView: View {
                     }
                     .scrollIndicators(outboxFiles.count > 5 ? .visible : .hidden)
                     .frame(height: listHeight)
-                }
-            }
-
-            if let exportStatusMessage = exportStatusMessage {
-                Text(exportStatusMessage)
-                    .font(.caption)
-                    .foregroundColor(.secondary)
-            }
-
-            if !exportFailures.isEmpty {
-                ForEach(exportFailures) { failure in
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("导出准备失败：\(failure.name)")
-                            .font(.caption)
-                            .foregroundColor(.red)
-                        Text(failure.reason)
-                            .font(.caption2)
-                            .foregroundColor(.secondary)
-                    }
+                } label: {
+                    Label("待导出文件列表", systemImage: "list.bullet")
+                        .foregroundColor(.accentColor)
                 }
             }
         } header: {
-            Text("手机 → 电脑：无线导出到电脑")
+            HStack {
+                Text("待电脑下载")
+                Spacer()
+                Text(outboxHeaderSummaryText)
+            }
+            .textCase(nil)
         } footer: {
             Text("支持从「文件」选择任意文件，或从「照片」导出原图、视频及实况双文件（HEIC/JPG + 同名 MOV）放入待导出区；开启顶部 Wi-Fi 开关后在电脑浏览器切换到「导出到电脑」即可单文件下载或一键无压缩打包 ZIP 下载。")
         }
@@ -757,6 +778,9 @@ struct ContentView: View {
             outboxFiles = summary.files
             outboxTotalBytes = summary.totalBytes
             outboxLivePairCount = summary.livePhotoPairsCount
+            if summary.files.isEmpty {
+                showOutboxList = false
+            }
         }
     }
 
