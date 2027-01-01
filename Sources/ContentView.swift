@@ -64,6 +64,7 @@ struct ContentView: View {
     @State private var outboxFiles: [StoredFileItem] = []
     @State private var outboxTotalBytes: Int64 = 0
     @State private var outboxLivePairCount = 0
+    @State private var outboxJumpHint: String?
 
     // MARK: - 清理与通用状态
     @State private var showClearInboxConfirm = false
@@ -535,32 +536,63 @@ struct ContentView: View {
             }
 
             if !outboxFiles.isEmpty {
-                DisclosureGroup("查看待导出文件（\(outboxFiles.count) 个）", isExpanded: $showOutboxList) {
-                    ForEach(outboxFiles.prefix(200)) { item in
-                        HStack {
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text(item.relativePath)
-                                    .font(.caption)
-                                    .lineLimit(1)
-                                Text(LivePhotoEngine.formatByteSize(item.sizeBytes))
-                                    .font(.caption2)
-                                    .foregroundColor(.secondary)
-                            }
-                            Spacer()
-                            Button(role: .destructive) {
-                                deleteSingleOutboxFile(item)
-                            } label: {
-                                Image(systemName: "minus.circle")
-                                    .foregroundColor(.red)
-                            }
-                            .buttonStyle(.plain)
-                        }
-                    }
-                    if outboxFiles.count > 200 {
-                        Text("仅展示前 200 个，网页端可完整查看并一键打包下载全部。")
-                            .font(.caption2)
+                Button {
+                    openWiFiOutboxInFilesApp()
+                } label: {
+                    HStack {
+                        Label("查看待导出文件夹（\(outboxFiles.count) 个）", systemImage: "folder")
+                        Spacer()
+                        Image(systemName: "arrow.up.forward.square")
+                            .font(.subheadline)
                             .foregroundColor(.secondary)
                     }
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .foregroundColor(.accentColor)
+
+                if let outboxJumpHint = outboxJumpHint {
+                    Text(outboxJumpHint)
+                        .font(.caption)
+                        .foregroundColor(.secondary)
+                }
+
+                DisclosureGroup("待导出文件列表（\(outboxFiles.count) 个）", isExpanded: $showOutboxList) {
+                    let visibleRows = min(outboxFiles.count, 5)
+                    let listHeight = CGFloat(visibleRows) * 46
+                    ScrollView {
+                        LazyVStack(spacing: 0) {
+                            ForEach(Array(outboxFiles.enumerated()), id: \.element.id) { index, item in
+                                HStack {
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        Text(item.relativePath)
+                                            .font(.caption)
+                                            .lineLimit(1)
+                                        Text(LivePhotoEngine.formatByteSize(item.sizeBytes))
+                                            .font(.caption2)
+                                            .foregroundColor(.secondary)
+                                    }
+                                    Spacer()
+                                    Button(role: .destructive) {
+                                        deleteSingleOutboxFile(item)
+                                    } label: {
+                                        Image(systemName: "minus.circle")
+                                            .foregroundColor(.red)
+                                            .padding(.leading, 8)
+                                            .padding(.vertical, 6)
+                                            .contentShape(Rectangle())
+                                    }
+                                    .buttonStyle(.plain)
+                                }
+                                .frame(minHeight: 44)
+                                if index < outboxFiles.count - 1 {
+                                    Divider()
+                                }
+                            }
+                        }
+                    }
+                    .scrollIndicators(outboxFiles.count > 5 ? .visible : .hidden)
+                    .frame(height: listHeight)
                 }
             }
 
@@ -643,13 +675,36 @@ struct ContentView: View {
         }
     }
 
-    // MARK: - 跳转「文件」打开 WiFiInbox
+    // MARK: - 跳转「文件」打开 WiFiInbox / WiFiOutbox
 
     private func openWiFiInboxInFilesApp() {
         inboxJumpHint = nil
-        let inboxURL = LivePhotoEngine.wifiInboxDirectory
-        guard let targetURL = filesAppURL(for: inboxURL) else {
-            inboxJumpHint = "请手动打开系统「文件」→ 我的 iPhone → 文件传输助手 → WiFiInbox 查看。"
+        openDirectoryInFilesApp(
+            directoryURL: LivePhotoEngine.wifiInboxDirectory,
+            folderDisplayName: "WiFiInbox"
+        ) { hint in
+            self.inboxJumpHint = hint
+        }
+    }
+
+    private func openWiFiOutboxInFilesApp() {
+        outboxJumpHint = nil
+        openDirectoryInFilesApp(
+            directoryURL: LivePhotoEngine.wifiOutboxDirectory,
+            folderDisplayName: "WiFiOutbox"
+        ) { hint in
+            self.outboxJumpHint = hint
+        }
+    }
+
+    private func openDirectoryInFilesApp(
+        directoryURL: URL,
+        folderDisplayName: String,
+        onHint: @escaping (String) -> Void
+    ) {
+        ensureStandardDirectories()
+        guard let targetURL = filesAppURL(for: directoryURL) else {
+            onHint("请手动打开系统「文件」→ 我的 iPhone → 文件传输助手 → \(folderDisplayName) 查看。")
             return
         }
 
@@ -660,13 +715,13 @@ struct ContentView: View {
                 UIApplication.shared.open(fallbackURL, options: [:]) { fallbackSuccess in
                     if !fallbackSuccess {
                         Task { @MainActor in
-                            self.inboxJumpHint = "当前系统未能自动跳转，请手动打开系统「文件」→ 我的 iPhone → 文件传输助手 → WiFiInbox 查看。"
+                            onHint("当前系统未能自动跳转，请手动打开系统「文件」→ 我的 iPhone → 文件传输助手 → \(folderDisplayName) 查看。")
                         }
                     }
                 }
             } else {
                 Task { @MainActor in
-                    self.inboxJumpHint = "当前系统未能自动跳转，请手动打开系统「文件」→ 我的 iPhone → 文件传输助手 → WiFiInbox 查看。"
+                    onHint("当前系统未能自动跳转，请手动打开系统「文件」→ 我的 iPhone → 文件传输助手 → \(folderDisplayName) 查看。")
                 }
             }
         }
@@ -1132,6 +1187,7 @@ struct ContentView: View {
             OutboxDeduplicator.clearPhotoMap()
             wifiServer.clearDownloadedRecords()
             cleanupMessage = "已清空待导出区，共删除 \(removed) 个文件。"
+            outboxJumpHint = nil
             exportStatusMessage = nil
             exportFailures = []
             refreshOutboxState()

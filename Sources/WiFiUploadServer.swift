@@ -83,13 +83,39 @@ final class WiFiUploadServer: ObservableObject {
         }
     }
 
-    /// 手机端回到前台时，通知网页自动收起后台提醒
+    /// 手机端回到前台时，通知网页自动收起后台提醒，并兜底清理无主残留的 .uploading 临时文件
     func notifyAppDidBecomeActive() {
         controlQueue.async { [weak self] in
             guard let self = self else { return }
             self.isAppInBackground = false
             for handler in self.sseHandlers.values {
                 handler.sendSSEEvent(event: "app_active", data: "active")
+            }
+            self.cleanupOrphanUploadingTempFilesOnControlQueue(protectActiveTemps: true)
+        }
+    }
+
+    private func cleanupOrphanUploadingTempFilesOnControlQueue(protectActiveTemps: Bool) {
+        guard activeChunkHandlers.isEmpty else { return }
+        let protectedPaths: Set<String> = protectActiveTemps
+            ? Set(activeChunkTempFiles.values.map { $0.standardizedFileURL.path })
+            : []
+        let inboxDir = LivePhotoEngine.wifiInboxDirectory
+        DispatchQueue.global(qos: .utility).async {
+            let fm = FileManager.default
+            guard let enumerator = fm.enumerator(
+                at: inboxDir,
+                includingPropertiesForKeys: [.isRegularFileKey],
+                options: []
+            ) else {
+                return
+            }
+            for case let fileURL as URL in enumerator {
+                let name = fileURL.lastPathComponent
+                guard name.hasPrefix(".") && name.hasSuffix(".uploading") else { continue }
+                let stdPath = fileURL.standardizedFileURL.path
+                if protectedPaths.contains(stdPath) { continue }
+                try? fm.removeItem(at: fileURL)
             }
         }
     }
@@ -107,6 +133,7 @@ final class WiFiUploadServer: ObservableObject {
 
     private func startOnControlQueue(ports: [UInt16]) {
         stopOnControlQueue(gracefulSSE: false)
+        cleanupOrphanUploadingTempFilesOnControlQueue(protectActiveTemps: false)
         guard let ip = Self.wifiIPv4Address() else {
             DispatchQueue.main.async {
                 self.isRunning = false
@@ -675,6 +702,11 @@ private final class HTTPConnectionHandler {
 
         if method == "GET" && (path == "/" || path == "/index.html") {
             sendResponse(status: "200 OK", contentType: "text/html; charset=utf-8", body: Data(Self.uploadPageHTML.utf8))
+            return
+        }
+
+        if method == "GET" && path == "/api/ping" {
+            sendJSON(status: "200 OK", json: "{\"ok\":true}")
             return
         }
 
@@ -1771,9 +1803,11 @@ let isUploading = false;
 let uploadPaused = false;
 let uploadPausedByNetwork = false;
 let uploadStopped = false;
+let uploadRunToken = 0;
 let activeUploadXHR = null;
 let uploadResumeResolver = null;
 let uploadAbortReason = '';
+let isProbingConnection = false;
 
 let isBatchDownloading = false;
 let cancelBatchFlag = false;
@@ -1900,15 +1934,27 @@ btnToggleDownloaded.onclick = () => {
 
 btnDeleteDownloaded.onclick = async () => {
   const count = downloadedFilesData.length;
-  if (isBatchDownloading || count === 0) return;
+  if (isBatchDownloading || count === 0 || isProbingConnection) return;
+  isProbingConnection = true;
+  btnDeleteDownloaded.disabled = true;
+  const connected = await ensureConnected('无法连接到手机端，未能删除已下载文件。请确认 iPhone 保持在「文件传输助手」前台亮屏且服务已开启后，点击「重新连接」。');
+  isProbingConnection = false;
+  if (!connected) {
+    syncDownloadButtons();
+    return;
+  }
   if (!confirm(`确定要删除手机待导出区中这 ${count} 个已下载的文件副本吗？\n（不会删除 iPhone 系统「照片」或「文件」中的原文件）`)) {
+    syncDownloadButtons();
     return;
   }
   btnDeleteDownloaded.disabled = true;
   btnResetDownloaded.disabled = true;
   btnDeleteDownloaded.textContent = '正在删除…';
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 4000);
   try {
-    const res = await fetch('/api/outbox/delete-downloaded', { method: 'POST', cache: 'no-store' });
+    const res = await fetch('/api/outbox/delete-downloaded', { method: 'POST', cache: 'no-store', signal: controller.signal });
+    clearTimeout(timer);
     if (!res.ok) throw new Error('HTTP ' + res.status);
     const result = await res.json();
     markConnectionAlive();
@@ -1918,8 +1964,10 @@ btnDeleteDownloaded.onclick = async () => {
       outboxSummary.innerHTML = `<span class="warn">已从手机待导出区删除 ${result.deleted || 0} 个已下载文件，另有 ${result.failed} 个删除失败。</span>`;
     }
   } catch (e) {
+    clearTimeout(timer);
     showDisconnectedWarning('无法连接到手机端，删除未能完成。请确认 iPhone 保持在「文件传输助手」前台亮屏且服务已开启后，点击「重新连接」。');
-    outboxSummary.innerHTML = `<span class="err">删除已下载文件失败（${escapeHTML(e.message)}）。</span>`;
+    const msg = (e && e.name === 'AbortError') ? '请求超时' : (e && e.message ? e.message : '网络异常');
+    outboxSummary.innerHTML = `<span class="err">删除已下载文件失败（${escapeHTML(msg)}）。</span>`;
   } finally {
     btnDeleteDownloaded.textContent = '删除已下载文件';
     syncDownloadButtons();
@@ -1927,35 +1975,53 @@ btnDeleteDownloaded.onclick = async () => {
 };
 
 btnResetDownloaded.onclick = async () => {
-  if (isBatchDownloading || downloadedFilesData.length === 0) return;
+  if (isBatchDownloading || downloadedFilesData.length === 0 || isProbingConnection) return;
   btnResetDownloaded.disabled = true;
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 3500);
   try {
-    const res = await fetch('/api/outbox/reset-downloaded', { method: 'POST', cache: 'no-store' });
+    const res = await fetch('/api/outbox/reset-downloaded', { method: 'POST', cache: 'no-store', signal: controller.signal });
+    clearTimeout(timer);
     if (!res.ok) throw new Error('HTTP ' + res.status);
     markConnectionAlive();
     userToggledDoneBox = null;
     await refreshOutbox(false, true, false);
   } catch (e) {
+    clearTimeout(timer);
     showDisconnectedWarning('无法连接到手机端，重置未能完成。请确认 iPhone 保持在「文件传输助手」前台亮屏且服务已开启后，点击「重新连接」。');
-    outboxSummary.innerHTML = `<span class="err">重置状态失败（${escapeHTML(e.message)}）。</span>`;
+    const msg = (e && e.name === 'AbortError') ? '请求超时' : (e && e.message ? e.message : '网络异常');
+    outboxSummary.innerHTML = `<span class="err">重置状态失败（${escapeHTML(msg)}）。</span>`;
   } finally {
     syncDownloadButtons();
   }
 };
 
-btnZipAll.onclick = e => {
-  if (isBatchDownloading || pendingFilesData.length === 0) {
-    e.preventDefault();
-    return;
-  }
-  if (!sse && !isManualShutdown) connectSSE();
+btnZipAll.onclick = async e => {
+  e.preventDefault();
+  if (isBatchDownloading || pendingFilesData.length === 0 || isProbingConnection) return;
+  isProbingConnection = true;
+  btnZipAll.classList.add('disabled');
+  const connected = await ensureConnected('无法连接到手机端，未能开始打包下载。请确认 iPhone 保持在「文件传输助手」前台亮屏且服务已开启后，点击「重新连接」。');
+  isProbingConnection = false;
+  syncDownloadButtons();
+  if (!connected) return;
+  triggerBrowserDownload(btnZipAll.getAttribute('href') || '/download-all.zip?scope=pending', '');
 };
 
-pendingList.addEventListener('click', e => {
+async function handleSingleDownloadClick(e) {
   const link = e.target.closest('a.dl-link');
   if (!link) return;
-  if (!sse && !isManualShutdown) connectSSE();
-});
+  e.preventDefault();
+  if (isProbingConnection) return;
+  isProbingConnection = true;
+  const connected = await ensureConnected('无法连接到手机端，未能开始下载。请确认 iPhone 保持在「文件传输助手」前台亮屏且服务已开启后，点击「重新连接」。');
+  isProbingConnection = false;
+  if (!connected) return;
+  triggerBrowserDownload(link.getAttribute('href'), link.getAttribute('download') || '');
+}
+
+pendingList.addEventListener('click', handleSingleDownloadClick);
+downloadedList.addEventListener('click', handleSingleDownloadClick);
 
 function syncUploadButtons() {
   btnFolder.disabled = isUploading;
@@ -2042,6 +2108,41 @@ function markConnectionAlive() {
   if (!sse && !pageUnloading) {
     connectSSE();
   }
+}
+
+async function ensureConnected(customErrorMsg, timeoutMs) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs || 2000);
+  try {
+    const res = await fetch('/api/ping?t=' + Date.now(), {
+      cache: 'no-store',
+      signal: controller.signal
+    });
+    clearTimeout(timer);
+    if (!res.ok) throw new Error('HTTP ' + res.status);
+    markConnectionAlive();
+    return true;
+  } catch (_) {
+    clearTimeout(timer);
+    if (!pageUnloading) {
+      showDisconnectedWarning(customErrorMsg || DISCONNECTED_DEFAULT_TEXT);
+    }
+    return false;
+  }
+}
+
+function triggerBrowserDownload(url, filename) {
+  const a = document.createElement('a');
+  a.href = url;
+  if (filename) {
+    a.download = filename;
+  } else {
+    a.setAttribute('download', '');
+  }
+  a.style.display = 'none';
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
 }
 
 function scheduleSSERefresh() {
@@ -2172,20 +2273,28 @@ tabDownload.onclick = () => switchTab('download', false);
 // --- 上传逻辑（电脑 -> 手机，支持实时进度、速度、暂停/续传、停止并清理临时文件）---
 const UPLOAD_CHUNK_SIZE = 8 * 1024 * 1024;
 
-btnFolder.onclick = () => {
-  if (isUploading) return;
+btnFolder.onclick = async () => {
+  if (isUploading || isProbingConnection) return;
+  isProbingConnection = true;
+  const connected = await ensureConnected('无法连接到手机端，未能开始上传。请确认 iPhone 保持在「文件传输助手」前台亮屏且服务已开启后，点击「重新连接」。');
+  isProbingConnection = false;
+  if (!connected) return;
   inputFolder.value = '';
   inputFolder.click();
 };
-btnFiles.onclick = () => {
-  if (isUploading) return;
+btnFiles.onclick = async () => {
+  if (isUploading || isProbingConnection) return;
+  isProbingConnection = true;
+  const connected = await ensureConnected('无法连接到手机端，未能开始上传。请确认 iPhone 保持在「文件传输助手」前台亮屏且服务已开启后，点击「重新连接」。');
+  isProbingConnection = false;
+  if (!connected) return;
   inputFiles.value = '';
   inputFiles.click();
 };
 inputFolder.onchange = () => uploadList(Array.from(inputFolder.files || []));
 inputFiles.onchange = () => uploadList(Array.from(inputFiles.files || []));
 
-btnPauseUpload.onclick = () => {
+btnPauseUpload.onclick = async () => {
   if (!isUploading) return;
   if (!uploadPaused) {
     uploadPaused = true;
@@ -2196,6 +2305,14 @@ btnPauseUpload.onclick = () => {
       try { activeUploadXHR.abort(); } catch (_) {}
     }
   } else {
+    if (isProbingConnection) return;
+    isProbingConnection = true;
+    btnPauseUpload.disabled = true;
+    const connected = await ensureConnected('仍无法连接到手机端，暂时无法继续上传。请确认 iPhone 保持在「文件传输助手」前台亮屏且服务已开启后重试。');
+    isProbingConnection = false;
+    if (!isUploading || uploadStopped) return;
+    btnPauseUpload.disabled = false;
+    if (!connected) return;
     uploadPaused = false;
     uploadPausedByNetwork = false;
     uploadAbortReason = '';
@@ -2211,9 +2328,11 @@ btnPauseUpload.onclick = () => {
 btnStopUpload.onclick = () => {
   if (!isUploading) return;
   uploadStopped = true;
+  uploadAbortReason = 'stop';
+  isUploading = false;
   uploadPaused = false;
   uploadPausedByNetwork = false;
-  uploadAbortReason = 'stop';
+  // 立刻隐藏「暂停/继续」与「停止」按钮，彻底消除先闪成橙色暂停再等待的延迟
   syncUploadButtons();
   if (activeUploadXHR) {
     try { activeUploadXHR.abort(); } catch (_) {}
@@ -2310,10 +2429,15 @@ function sendChunkXHR(url, blob, onProgress) {
 
 async function cleanupServerTemp(folder, uploadId) {
   if (!uploadId) return;
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 1500);
   try {
     const url = `/upload-cancel?folder=${encodeURIComponent(folder)}&id=${encodeURIComponent(uploadId)}`;
-    await fetch(url, { method: 'POST', cache: 'no-store' });
-  } catch (_) {}
+    await fetch(url, { method: 'POST', cache: 'no-store', signal: controller.signal });
+  } catch (_) {
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 async function uploadList(allFiles) {
@@ -2325,6 +2449,11 @@ async function uploadList(allFiles) {
     return;
   }
 
+  // 选完文件准备开传前再快速探测一次（避免挑选文件期间手机锁屏/断连）
+  const connected = await ensureConnected('无法连接到手机端，未能开始上传。请确认 iPhone 保持在「文件传输助手」前台亮屏且服务已开启后，点击「重新连接」。');
+  if (!connected) return;
+
+  const myToken = ++uploadRunToken;
   isUploading = true;
   uploadPaused = false;
   uploadPausedByNetwork = false;
@@ -2460,7 +2589,7 @@ async function uploadList(allFiles) {
           updateProgressUI(i, displayName, f.size, 0, true);
           continue;
         }
-        await cleanupServerTemp(folder, uploadId);
+        cleanupServerTemp(folder, uploadId);
         fail++;
         appendUploadLog(`✗ ${displayName}（${e && e.message ? e.message : '上传失败'}）`);
         break;
@@ -2469,7 +2598,8 @@ async function uploadList(allFiles) {
 
     if (uploadStopped) {
       if (!fileDone) {
-        await cleanupServerTemp(folder, uploadId);
+        // 异步短超时清理手机端临时文件，不阻塞界面停止响应
+        cleanupServerTemp(folder, uploadId);
         appendUploadLog(`— 已停止：${displayName}`);
       }
       break;
@@ -2482,18 +2612,20 @@ async function uploadList(allFiles) {
     }
   }
 
-  isUploading = false;
-  uploadPaused = false;
-  uploadPausedByNetwork = false;
-  uploadAbortReason = '';
-  syncUploadButtons();
+  if (uploadRunToken === myToken) {
+    isUploading = false;
+    uploadPaused = false;
+    uploadPausedByNetwork = false;
+    uploadAbortReason = '';
+    syncUploadButtons();
 
-  const extra = skipped > 0 ? `（已跳过 ${skipped} 个隐藏文件）` : '';
-  if (uploadStopped) {
-    statusEl.innerHTML = `<span class="warn">已停止上传：成功 ${ok} 个，失败 ${fail} 个</span>${extra}<br>未传完的临时文件已自动从 iPhone 清理。`;
-  } else {
-    bar.value = 1000;
-    statusEl.innerHTML = `<span class="${fail ? 'err' : 'ok'}">上传结束：成功 ${ok} 个，失败 ${fail} 个</span>${extra}<br>文件已存入 iPhone 本机接收箱（可在手机端点击「查看已接收文件」跳转「文件」查看，或打开「实况照片合成模式」合成实况）。`;
+    const extra = skipped > 0 ? `（已跳过 ${skipped} 个隐藏文件）` : '';
+    if (uploadStopped) {
+      statusEl.innerHTML = `<span class="warn">已停止上传：成功 ${ok} 个，失败 ${fail} 个</span>${extra}<br>未传完的临时文件将自动从 iPhone 清理。`;
+    } else {
+      bar.value = 1000;
+      statusEl.innerHTML = `<span class="${fail ? 'err' : 'ok'}">上传结束：成功 ${ok} 个，失败 ${fail} 个</span>${extra}<br>文件已存入 iPhone 本机接收箱（可在手机端点击「查看已接收文件」跳转「文件」查看，或打开「实况照片合成模式」合成实况）。`;
+    }
   }
 }
 
@@ -2549,9 +2681,18 @@ btnCancelDownload.onclick = () => {
   }
 };
 
-// 免解压逐个直接下载：仅下载「待下载」区的文件（自动跳过已下载文件）
+// 免解压逐个直接下载：仅下载「待下载」区的文件（开始前及逐个触发前均做连通探测，避免断连刷错）
 btnDirectBatch.onclick = async () => {
-  if (isBatchDownloading || pendingFilesData.length === 0) return;
+  if (isBatchDownloading || pendingFilesData.length === 0 || isProbingConnection) return;
+
+  isProbingConnection = true;
+  btnDirectBatch.disabled = true;
+  const connected = await ensureConnected('无法连接到手机端，未能开始下载。请确认 iPhone 保持在「文件传输助手」前台亮屏且服务已开启后，点击「重新连接」。');
+  isProbingConnection = false;
+  if (!connected) {
+    syncDownloadButtons();
+    return;
+  }
 
   isBatchDownloading = true;
   cancelBatchFlag = false;
@@ -2565,21 +2706,30 @@ btnDirectBatch.onclick = async () => {
   resetOutboxLog();
 
   let triggered = 0;
+  let disconnectedMidBatch = false;
   for (let i = 0; i < items.length; i++) {
     if (cancelBatchFlag) {
       appendOutboxLog('— 已停止触发后续下载 —');
       break;
     }
+    if (i > 0) {
+      const stillOnline = await ensureConnected(
+        '下载过程中与手机端连接中断，已停止发送后续文件。请确认 iPhone 保持在「文件传输助手」前台亮屏且服务已开启后，点击「重新连接」。',
+        1500
+      );
+      if (!stillOnline) {
+        disconnectedMidBatch = true;
+        appendOutboxLog('— 连接中断，已停止触发后续下载 —');
+        break;
+      }
+    }
     const item = items[i];
     outboxSummary.textContent = `正在触发浏览器下载 (${i + 1}/${items.length})：${item.path}`;
 
-    const a = document.createElement('a');
-    a.href = `/download?path=${encodeURIComponent(item.path)}`;
-    a.download = item.name || item.path.split('/').pop();
-    a.style.display = 'none';
-    document.body.appendChild(a);
-    a.click();
-    document.body.removeChild(a);
+    triggerBrowserDownload(
+      `/download?path=${encodeURIComponent(item.path)}`,
+      item.name || item.path.split('/').pop()
+    );
 
     triggered++;
     appendOutboxLog(`↓ 已开始下载：${item.path}`);
@@ -2591,8 +2741,12 @@ btnDirectBatch.onclick = async () => {
   }
 
   isBatchDownloading = false;
-  const cancelNote = cancelBatchFlag ? '（已中途停止）' : '';
-  outboxSummary.innerHTML = `<span class="ok">已向浏览器发送 ${triggered} 个未下载文件的下载请求${cancelNote}。</span>`;
+  if (disconnectedMidBatch) {
+    outboxSummary.innerHTML = `<span class="err">连接中断，已停止触发剩余下载（已发送 ${triggered}/${items.length} 个）。</span>`;
+  } else {
+    const cancelNote = cancelBatchFlag ? '（已中途停止）' : '';
+    outboxSummary.innerHTML = `<span class="ok">已向浏览器发送 ${triggered} 个未下载文件的下载请求${cancelNote}。</span>`;
+  }
   syncDownloadButtons();
 
   if (pendingSSERefresh) {
@@ -2603,10 +2757,19 @@ btnDirectBatch.onclick = async () => {
 
 // 可选增强：仅下载「待下载」区的文件到指定本地目录
 btnDownloadDir.onclick = async () => {
-  if (isBatchDownloading || pendingFilesData.length === 0) return;
+  if (isBatchDownloading || pendingFilesData.length === 0 || isProbingConnection) return;
   if (typeof window.showDirectoryPicker !== 'function') {
     advDirUnlock.open = true;
     advDirUnlock.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+    return;
+  }
+
+  isProbingConnection = true;
+  btnDownloadDir.disabled = true;
+  const connected = await ensureConnected('无法连接到手机端，未能开始下载。请确认 iPhone 保持在「文件传输助手」前台亮屏且服务已开启后，点击「重新连接」。');
+  isProbingConnection = false;
+  if (!connected) {
+    syncDownloadButtons();
     return;
   }
 
@@ -2848,20 +3011,22 @@ async function refreshOutbox(autoFocusIfReady, silent, fresh) {
   }
 
   let timeoutId = null;
+  let timedOut = false;
   try {
-    timeoutId = setTimeout(() => controller.abort(), 5000);
+    timeoutId = setTimeout(() => { timedOut = true; controller.abort(); }, 3000);
     let data;
     try {
       data = await fetchOutboxOnce(controller.signal, !!fresh);
     } catch (firstErr) {
       if (outboxFetchController !== controller || pageUnloading) return;
+      if (timedOut) throw firstErr;
       // 首次若撞上旧连接关闭瞬间的重置，120ms 后自动快重试一次
       await new Promise(r => setTimeout(r, 120));
       if (outboxFetchController !== controller || pageUnloading) return;
       clearTimeout(timeoutId);
       const retryController = new AbortController();
       outboxFetchController = retryController;
-      timeoutId = setTimeout(() => retryController.abort(), 5000);
+      timeoutId = setTimeout(() => { timedOut = true; retryController.abort(); }, 3000);
       data = await fetchOutboxOnce(retryController.signal, !!fresh);
     }
     clearTimeout(timeoutId);
