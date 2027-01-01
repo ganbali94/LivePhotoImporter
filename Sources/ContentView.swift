@@ -141,6 +141,9 @@ struct ContentView: View {
                     scanWiFiInbox(silentIfEmpty: true)
                 }
             }
+            .onChange(of: wifiServer.outboxRevision) { _ in
+                refreshOutboxState()
+            }
             .onChange(of: wifiServer.isRunning) { _ in
                 updateIdleTimer()
             }
@@ -1084,6 +1087,7 @@ struct ContentView: View {
         do {
             try LivePhotoEngine.removeStoredFile(item)
             OutboxDeduplicator.removePhotoMappings(referencing: item.relativePath)
+            wifiServer.removeDownloadedRecord(forPath: item.relativePath)
             refreshOutboxState()
         } catch {
             exportStatusMessage = "删除待导出文件失败：\(error.localizedDescription)"
@@ -1112,6 +1116,7 @@ struct ContentView: View {
         do {
             let removed = try LivePhotoEngine.clearOutboxDirectory()
             OutboxDeduplicator.clearPhotoMap()
+            wifiServer.clearDownloadedRecords()
             cleanupMessage = "已清空待导出区，共删除 \(removed) 个文件。"
             exportStatusMessage = nil
             exportFailures = []
@@ -1258,7 +1263,7 @@ private extension View {
         }
     }
 }
-private enum OutboxDeduplicator {
+enum OutboxDeduplicator {
     private static let photoMapKey = "WiFiOutboxExportedPhotoMap_v1"
 
     static func pruneAndLoadPhotoMap(existingPaths: Set<String>) -> [String: [String]] {
@@ -1282,11 +1287,18 @@ private enum OutboxDeduplicator {
     }
 
     static func removePhotoMappings(referencing relativePath: String) {
-        guard var raw = UserDefaults.standard.dictionary(forKey: photoMapKey) as? [String: [String]] else {
+        removePhotoMappings(referencingPaths: [relativePath])
+    }
+
+    static func removePhotoMappings(referencingPaths paths: Set<String>) {
+        guard !paths.isEmpty,
+              var raw = UserDefaults.standard.dictionary(forKey: photoMapKey) as? [String: [String]] else {
             return
         }
         let before = raw.count
-        raw = raw.filter { !$0.value.contains(relativePath) }
+        raw = raw.filter { entry in
+            !entry.value.contains(where: { paths.contains($0) })
+        }
         if raw.count != before {
             UserDefaults.standard.set(raw, forKey: photoMapKey)
         }

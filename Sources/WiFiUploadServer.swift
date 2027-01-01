@@ -10,8 +10,9 @@ final class WiFiUploadServer: ObservableObject {
     @Published var lastUploadedName = ""
     @Published var lastDownloadEvent = ""
     @Published var errorMessage: String?
+    @Published var outboxRevision = 0
 
-    private static let downloadedDefaultsKey = "WiFiOutboxDownloadedFingerprints_v1"
+    private static let legacyDownloadedDefaultsKey = "WiFiOutboxDownloadedFingerprints_v1"
 
     // 控制队列仅负责监听、连接表、已下载指纹与目录监听（微秒级内存操作，永不被文件读写阻塞）
     private let controlQueue = DispatchQueue(label: "com.local.livephotoimporter.wifi-control", qos: .userInitiated)
@@ -21,14 +22,16 @@ final class WiFiUploadServer: ObservableObject {
     private var sseHandlers: [ObjectIdentifier: HTTPConnectionHandler] = [:]
     private var activeChunkHandlers: [String: HTTPConnectionHandler] = [:]
     private var activeChunkTempFiles: [String: URL] = [:]
-    private var downloadedFingerprints: Set<String>
+    // 仅在当前会话内存中保留已下载标记，不再跨重启持久化，避免历史传输影响新会话
+    private var downloadedFingerprints: Set<String> = []
+    private var idleResetWorkItem: DispatchWorkItem?
     private var outboxDirFD: Int32 = -1
     private var outboxWatcher: DispatchSourceFileSystemObject?
     private var outboxBroadcastWorkItem: DispatchWorkItem?
 
     init() {
-        let saved = UserDefaults.standard.stringArray(forKey: Self.downloadedDefaultsKey) ?? []
-        self.downloadedFingerprints = Set(saved)
+        // 清理旧版本遗留在本地的已下载持久化记录
+        UserDefaults.standard.removeObject(forKey: Self.legacyDownloadedDefaultsKey)
     }
 
     func start() {
@@ -43,7 +46,18 @@ final class WiFiUploadServer: ObservableObject {
         }
     }
 
+    /// 手机端清空待导出区时调用，立即清零本轮已下载记录并通知网页
+    func clearDownloadedRecords() {
+        resetDownloaded(matchingPath: nil)
+    }
+
+    /// 手机端单删某个待导出文件时调用，移除其已下载记录
+    func removeDownloadedRecord(forPath relativePath: String) {
+        resetDownloaded(matchingPath: relativePath)
+    }
+
     deinit {
+        idleResetWorkItem?.cancel()
         outboxBroadcastWorkItem?.cancel()
         outboxWatcher?.cancel()
         listener?.cancel()
@@ -146,6 +160,9 @@ final class WiFiUploadServer: ObservableObject {
             try? FileManager.default.removeItem(at: tempURL)
         }
         activeChunkTempFiles.removeAll()
+        idleResetWorkItem?.cancel()
+        idleResetWorkItem = nil
+        downloadedFingerprints.removeAll()
 
         DispatchQueue.main.async {
             self.isRunning = false
@@ -211,19 +228,39 @@ final class WiFiUploadServer: ObservableObject {
         controlQueue.asyncAfter(deadline: .now() + 0.25, execute: item)
     }
 
-    // MARK: - 已下载指纹管理（路径 + 大小 + 修改时间，自动清理失效记录）
+    // MARK: - 已下载指纹管理（仅当前会话内存生效：新开网页、关闭全部网页、重启服务或清空待导出区均自动清零）
 
-    private func persistDownloadedFingerprintsOnControlQueue() {
-        UserDefaults.standard.set(Array(downloadedFingerprints), forKey: Self.downloadedDefaultsKey)
+    private func cancelIdleResetOnControlQueue() {
+        idleResetWorkItem?.cancel()
+        idleResetWorkItem = nil
     }
 
-    private func snapshotDownloadedFingerprints(pruningWith validFingerprints: Set<String>?) -> Set<String> {
+    private func scheduleIdleResetIfNoSSEOnControlQueue() {
+        guard sseHandlers.isEmpty, !downloadedFingerprints.isEmpty else { return }
+        idleResetWorkItem?.cancel()
+        let item = DispatchWorkItem { [weak self] in
+            guard let self = self else { return }
+            self.idleResetWorkItem = nil
+            // 超过 5 秒无任何网页保持连接，视为网页已关闭，自动清零已下载记录（普通 F5 刷新百毫秒内会重连取消此任务）
+            if self.sseHandlers.isEmpty {
+                self.downloadedFingerprints.removeAll()
+            }
+        }
+        idleResetWorkItem = item
+        controlQueue.asyncAfter(deadline: .now() + 5.0, execute: item)
+    }
+
+    private func snapshotDownloadedFingerprints(pruningWith validFingerprints: Set<String>?, clearFirst: Bool = false) -> Set<String> {
         controlQueue.sync {
+            if clearFirst {
+                cancelIdleResetOnControlQueue()
+                downloadedFingerprints.removeAll()
+                return []
+            }
             if let valid = validFingerprints {
                 let pruned = downloadedFingerprints.intersection(valid)
                 if pruned.count != downloadedFingerprints.count {
                     downloadedFingerprints = pruned
-                    persistDownloadedFingerprintsOnControlQueue()
                 }
             }
             return downloadedFingerprints
@@ -234,14 +271,8 @@ final class WiFiUploadServer: ObservableObject {
         guard !fingerprints.isEmpty else { return }
         controlQueue.async { [weak self] in
             guard let self = self else { return }
-            var changed = false
             for fp in fingerprints {
-                if self.downloadedFingerprints.insert(fp).inserted {
-                    changed = true
-                }
-            }
-            if changed {
-                self.persistDownloadedFingerprintsOnControlQueue()
+                self.downloadedFingerprints.insert(fp)
             }
             self.scheduleOutboxBroadcastOnControlQueue(reason: "downloaded")
         }
@@ -252,16 +283,27 @@ final class WiFiUploadServer: ObservableObject {
             guard let self = self else { return }
             if let path = relativePath, !path.isEmpty {
                 let prefix = path + "|"
-                let before = self.downloadedFingerprints.count
                 self.downloadedFingerprints = self.downloadedFingerprints.filter { !$0.hasPrefix(prefix) }
-                if self.downloadedFingerprints.count != before {
-                    self.persistDownloadedFingerprintsOnControlQueue()
-                }
-            } else if !self.downloadedFingerprints.isEmpty {
+            } else {
+                self.cancelIdleResetOnControlQueue()
                 self.downloadedFingerprints.removeAll()
-                self.persistDownloadedFingerprintsOnControlQueue()
             }
             self.scheduleOutboxBroadcastOnControlQueue(reason: "reset")
+        }
+    }
+
+    private func removeDownloaded(fingerprints: Set<String>, deletedPaths: Set<String>) {
+        controlQueue.async { [weak self] in
+            guard let self = self else { return }
+            self.downloadedFingerprints.subtract(fingerprints)
+            self.scheduleOutboxBroadcastOnControlQueue(reason: "deleted")
+        }
+        if !deletedPaths.isEmpty {
+            DispatchQueue.main.async {
+                OutboxDeduplicator.removePhotoMappings(referencingPaths: deletedPaths)
+                self.outboxRevision &+= 1
+                self.lastDownloadEvent = "已从待导出区删除 \(deletedPaths.count) 个已下载文件"
+            }
         }
     }
 
@@ -294,18 +336,22 @@ final class WiFiUploadServer: ObservableObject {
                     let key = ObjectIdentifier(sseHandler)
                     if self.activeConnections[key] != nil {
                         self.sseHandlers[key] = sseHandler
+                        self.cancelIdleResetOnControlQueue()
                     }
                 }
             },
-            onSnapshotDownloaded: { [weak self] validFingerprints in
+            onSnapshotDownloaded: { [weak self] validFingerprints, clearFirst in
                 guard let self = self else { return [] }
-                return self.snapshotDownloadedFingerprints(pruningWith: validFingerprints)
+                return self.snapshotDownloadedFingerprints(pruningWith: validFingerprints, clearFirst: clearFirst)
             },
             onMarkDownloaded: { [weak self] fingerprints in
                 self?.markDownloaded(fingerprints: fingerprints)
             },
             onResetDownloaded: { [weak self] path in
                 self?.resetDownloaded(matchingPath: path)
+            },
+            onRemoveDownloadedFiles: { [weak self] fingerprints, deletedPaths in
+                self?.removeDownloaded(fingerprints: fingerprints, deletedPaths: deletedPaths)
             },
             onRegisterChunkUpload: { [weak self] uploadId, tempURL, chunkHandler in
                 guard let self = self else { return }
@@ -339,8 +385,11 @@ final class WiFiUploadServer: ObservableObject {
                 self.controlQueue.async {
                     let key = ObjectIdentifier(finishedHandler)
                     self.activeConnections.removeValue(forKey: key)
-                    self.sseHandlers.removeValue(forKey: key)
+                    let wasSSE = self.sseHandlers.removeValue(forKey: key) != nil
                     self.activeChunkHandlers = self.activeChunkHandlers.filter { $0.value !== finishedHandler }
+                    if wasSSE {
+                        self.scheduleIdleResetIfNoSSEOnControlQueue()
+                    }
                 }
             }
         )
@@ -393,9 +442,10 @@ private final class HTTPConnectionHandler {
     private let onFileSaved: (String) -> Void
     private let onDownloadActivity: (String) -> Void
     private let onRegisterSSE: (HTTPConnectionHandler) -> Void
-    private let onSnapshotDownloaded: (Set<String>?) -> Set<String>
+    private let onSnapshotDownloaded: (Set<String>?, Bool) -> Set<String>
     private let onMarkDownloaded: ([String]) -> Void
     private let onResetDownloaded: (String?) -> Void
+    private let onRemoveDownloadedFiles: (Set<String>, Set<String>) -> Void
     private let onRegisterChunkUpload: (String, URL, HTTPConnectionHandler) -> Void
     private let onUnregisterChunkTemp: (String) -> Void
     private let onCancelChunkUpload: (String) -> Void
@@ -429,9 +479,10 @@ private final class HTTPConnectionHandler {
         onFileSaved: @escaping (String) -> Void,
         onDownloadActivity: @escaping (String) -> Void,
         onRegisterSSE: @escaping (HTTPConnectionHandler) -> Void,
-        onSnapshotDownloaded: @escaping (Set<String>?) -> Set<String>,
+        onSnapshotDownloaded: @escaping (Set<String>?, Bool) -> Set<String>,
         onMarkDownloaded: @escaping ([String]) -> Void,
         onResetDownloaded: @escaping (String?) -> Void,
+        onRemoveDownloadedFiles: @escaping (Set<String>, Set<String>) -> Void,
         onRegisterChunkUpload: @escaping (String, URL, HTTPConnectionHandler) -> Void,
         onUnregisterChunkTemp: @escaping (String) -> Void,
         onCancelChunkUpload: @escaping (String) -> Void,
@@ -447,6 +498,7 @@ private final class HTTPConnectionHandler {
         self.onSnapshotDownloaded = onSnapshotDownloaded
         self.onMarkDownloaded = onMarkDownloaded
         self.onResetDownloaded = onResetDownloaded
+        self.onRemoveDownloadedFiles = onRemoveDownloadedFiles
         self.onRegisterChunkUpload = onRegisterChunkUpload
         self.onUnregisterChunkTemp = onUnregisterChunkTemp
         self.onCancelChunkUpload = onCancelChunkUpload
@@ -593,7 +645,8 @@ private final class HTTPConnectionHandler {
         }
 
         if method == "GET" && path == "/api/outbox" {
-            handleOutboxList()
+            let fresh = components?.queryItems?.first(where: { $0.name == "fresh" })?.value == "1"
+            handleOutboxList(freshSession: fresh)
             return
         }
 
@@ -601,6 +654,11 @@ private final class HTTPConnectionHandler {
             let relPath = components?.queryItems?.first(where: { $0.name == "path" })?.value
             onResetDownloaded(relPath)
             sendJSON(status: "200 OK", json: "{\"ok\":true}")
+            return
+        }
+
+        if method == "POST" && path == "/api/outbox/delete-downloaded" {
+            handleDeleteDownloadedFiles()
             return
         }
 
@@ -821,14 +879,14 @@ private final class HTTPConnectionHandler {
 
     // MARK: - 导出下载接口
 
-    private func handleOutboxList() {
+    private func handleOutboxList(freshSession: Bool) {
         let summary = LivePhotoEngine.listOutboxSummary()
         let itemsWithFP: [(item: StoredFileItem, fp: String)] = summary.files.map { item in
             let fp = Self.fileFingerprint(relativePath: item.relativePath, fileURL: item.fileURL, sizeBytes: item.sizeBytes)
             return (item: item, fp: fp)
         }
         let validSet = Set(itemsWithFP.map { $0.fp })
-        let downloadedSet = onSnapshotDownloaded(validSet)
+        let downloadedSet = onSnapshotDownloaded(validSet, freshSession)
 
         var pendingCount = 0
         var pendingBytes: Int64 = 0
@@ -866,6 +924,39 @@ private final class HTTPConnectionHandler {
         } else {
             sendJSON(status: "500 Internal Server Error", json: "{\"error\":\"json error\"}")
         }
+    }
+
+    private func handleDeleteDownloadedFiles() {
+        let summary = LivePhotoEngine.listOutboxSummary()
+        let itemsWithFP: [(item: StoredFileItem, fp: String)] = summary.files.map { item in
+            let fp = Self.fileFingerprint(relativePath: item.relativePath, fileURL: item.fileURL, sizeBytes: item.sizeBytes)
+            return (item: item, fp: fp)
+        }
+        let downloadedSet = onSnapshotDownloaded(Set(itemsWithFP.map { $0.fp }), false)
+        let targets = itemsWithFP.filter { downloadedSet.contains($0.fp) }
+
+        var deletedFingerprints = Set<String>()
+        var deletedPaths = Set<String>()
+        var failedCount = 0
+
+        for entry in targets {
+            do {
+                try LivePhotoEngine.removeStoredFile(entry.item)
+                deletedFingerprints.insert(entry.fp)
+                deletedPaths.insert(entry.item.relativePath)
+            } catch {
+                failedCount += 1
+            }
+        }
+
+        if !deletedFingerprints.isEmpty {
+            onRemoveDownloadedFiles(deletedFingerprints, deletedPaths)
+        }
+
+        sendJSON(
+            status: "200 OK",
+            json: "{\"ok\":true,\"deleted\":\(deletedPaths.count),\"failed\":\(failedCount)}"
+        )
     }
 
     private func handleSingleFileDownload(relativePath: String) {
@@ -991,7 +1082,7 @@ private final class HTTPConnectionHandler {
         let allEntries: [(item: StoredFileItem, fp: String)] = summary.files.map { item in
             (item: item, fp: Self.fileFingerprint(relativePath: item.relativePath, fileURL: item.fileURL, sizeBytes: item.sizeBytes))
         }
-        let downloadedSet = onSnapshotDownloaded(Set(allEntries.map { $0.fp }))
+        let downloadedSet = onSnapshotDownloaded(Set(allEntries.map { $0.fp }), false)
 
         let targetEntries: [(item: StoredFileItem, fp: String)]
         if scope == "all" {
@@ -1385,7 +1476,7 @@ private final class HTTPConnectionHandler {
   button.btn.small{min-height:30px;padding:0 11px;font-size:12px;border-radius:7px;background:#eef2f7;color:#1f2937;border:1px solid #d1d5db}
   button.btn.small:hover:not(:disabled){background:#e2e8f0}
   button.btn:disabled,a.btn.disabled{opacity:.42;pointer-events:none;cursor:not-allowed}
-  .dl-hint{font-size:12.5px;line-height:1.55;color:#64748b;margin:0 0 14px}
+  .dl-hint{font-size:12.5px;line-height:1.55;color:#64748b;margin:0 0 14px;padding-left:10px}
   .status{background:#f9fafb;border:1px solid #e5e7eb;border-radius:10px;padding:12px 14px;font-size:13px;line-height:1.65;min-height:44px}
   .status-meta{color:#4b5563;font-size:12.5px;margin-top:3px;font-variant-numeric:tabular-nums}
   .status-meta.paused{color:#b45309;font-weight:500}
@@ -1421,6 +1512,10 @@ private final class HTTPConnectionHandler {
   .done-box.open .done-arrow{transform:rotate(90deg)}
   .done-box.open .done-head{border-bottom:1px solid #d1fae5}
   .done-meta{font-weight:500;color:#047857}
+  .done-actions{display:inline-flex;align-items:center;gap:8px;flex-wrap:wrap}
+  .done-delete{border:1px solid #fecaca;background:#fff;color:#dc2626;border-radius:6px;padding:3px 10px;font-size:11.5px;font-weight:500;cursor:pointer;line-height:1.45;transition:background-color .15s,border-color .15s,color .15s}
+  .done-delete:hover:not(:disabled){background:#fee2e2;border-color:#f87171;color:#b91c1c}
+  .done-delete:disabled{opacity:.45;cursor:not-allowed}
   .done-reset{border:1px solid #a7f3d0;background:#fff;color:#065f46;border-radius:6px;padding:3px 10px;font-size:11.5px;font-weight:500;cursor:pointer;line-height:1.45;transition:background-color .15s,border-color .15s}
   .done-reset:hover:not(:disabled){background:#d1fae5;border-color:#6ee7b7}
   .done-reset:disabled{opacity:.45;cursor:not-allowed}
@@ -1530,7 +1625,10 @@ private final class HTTPConnectionHandler {
             <span>✓ 已下载</span>
             <span class="done-meta" id="downloadedMeta"></span>
           </button>
-          <button class="done-reset" type="button" id="btnResetDownloaded">全部重置为未下载</button>
+          <div class="done-actions">
+            <button class="done-delete" type="button" id="btnDeleteDownloaded">删除已下载文件</button>
+            <button class="done-reset" type="button" id="btnResetDownloaded">全部重置为未下载</button>
+          </div>
         </div>
         <div class="done-list" id="downloadedList"></div>
       </div>
@@ -1613,6 +1711,7 @@ const pendingList = document.getElementById('pendingList');
 const downloadedBox = document.getElementById('downloadedBox');
 const btnToggleDownloaded = document.getElementById('btnToggleDownloaded');
 const downloadedMeta = document.getElementById('downloadedMeta');
+const btnDeleteDownloaded = document.getElementById('btnDeleteDownloaded');
 const btnResetDownloaded = document.getElementById('btnResetDownloaded');
 const downloadedList = document.getElementById('downloadedList');
 
@@ -1742,6 +1841,32 @@ btnToggleDownloaded.onclick = () => {
   downloadedBox.classList.toggle('open', nextOpen);
 };
 
+btnDeleteDownloaded.onclick = async () => {
+  const count = downloadedFilesData.length;
+  if (isDisconnected || isBatchDownloading || count === 0) return;
+  if (!confirm(`确定要删除手机待导出区中这 ${count} 个已下载的文件副本吗？\n（不会删除 iPhone 系统「照片」或「文件」中的原文件）`)) {
+    return;
+  }
+  btnDeleteDownloaded.disabled = true;
+  btnResetDownloaded.disabled = true;
+  btnDeleteDownloaded.textContent = '正在删除…';
+  try {
+    const res = await fetch('/api/outbox/delete-downloaded', { method: 'POST', cache: 'no-store' });
+    if (!res.ok) throw new Error('HTTP ' + res.status);
+    const result = await res.json();
+    userToggledDoneBox = null;
+    await refreshOutbox(false, true, false);
+    if (result && result.failed > 0) {
+      outboxSummary.innerHTML = `<span class="warn">已从手机待导出区删除 ${result.deleted || 0} 个已下载文件，另有 ${result.failed} 个删除失败。</span>`;
+    }
+  } catch (e) {
+    outboxSummary.innerHTML = `<span class="err">删除已下载文件失败（${escapeHTML(e.message)}）。</span>`;
+  } finally {
+    btnDeleteDownloaded.textContent = '删除已下载文件';
+    syncDownloadButtons();
+  }
+};
+
 btnResetDownloaded.onclick = async () => {
   if (isDisconnected || isBatchDownloading || downloadedFilesData.length === 0) return;
   btnResetDownloaded.disabled = true;
@@ -1805,6 +1930,7 @@ function syncDownloadButtons() {
   btnDirectBatch.disabled = blocked;
   btnDownloadDir.disabled = blocked;
   btnRefreshOutbox.disabled = isDisconnected || isBatchDownloading;
+  btnDeleteDownloaded.disabled = isDisconnected || isBatchDownloading || doneCount === 0;
   btnResetDownloaded.disabled = isDisconnected || isBatchDownloading || doneCount === 0;
 
   btnZipAll.textContent = '打包全部下载 (.zip)';
@@ -2552,8 +2678,9 @@ function renderOutboxData(data, autoFocusIfReady) {
   }
 }
 
-async function fetchOutboxOnce(signal) {
-  const res = await fetch('/api/outbox?t=' + Date.now(), {
+async function fetchOutboxOnce(signal, fresh) {
+  const qs = fresh ? `fresh=1&t=${Date.now()}` : `t=${Date.now()}`;
+  const res = await fetch('/api/outbox?' + qs, {
     cache: 'no-store',
     signal
   });
@@ -2561,7 +2688,7 @@ async function fetchOutboxOnce(signal) {
   return await res.json();
 }
 
-async function refreshOutbox(autoFocusIfReady, silent) {
+async function refreshOutbox(autoFocusIfReady, silent, fresh) {
   if (outboxFetchController) {
     try { outboxFetchController.abort(); } catch (_) {}
   }
@@ -2580,7 +2707,7 @@ async function refreshOutbox(autoFocusIfReady, silent) {
     timeoutId = setTimeout(() => controller.abort(), 5000);
     let data;
     try {
-      data = await fetchOutboxOnce(controller.signal);
+      data = await fetchOutboxOnce(controller.signal, !!fresh);
     } catch (firstErr) {
       if (outboxFetchController !== controller || pageUnloading) return;
       // 首次若撞上旧连接关闭瞬间的重置，120ms 后自动快重试一次
@@ -2590,7 +2717,7 @@ async function refreshOutbox(autoFocusIfReady, silent) {
       const retryController = new AbortController();
       outboxFetchController = retryController;
       timeoutId = setTimeout(() => retryController.abort(), 5000);
-      data = await fetchOutboxOnce(retryController.signal);
+      data = await fetchOutboxOnce(retryController.signal, !!fresh);
     }
     clearTimeout(timeoutId);
     if (outboxFetchController === controller) outboxFetchController = null;
@@ -2610,8 +2737,20 @@ async function refreshOutbox(autoFocusIfReady, silent) {
   }
 }
 
-connectSSE();
-refreshOutbox(true, false);
+// 区分「关闭网页后重新打开（清零上次已下载记录）」与「当前标签页按 F5 刷新（保留本轮进度）」
+let isFreshTabSession = false;
+try {
+  if (!sessionStorage.getItem('ft_tab_session_id')) {
+    sessionStorage.setItem('ft_tab_session_id', Date.now().toString(36) + '_' + Math.random().toString(36).slice(2, 8));
+    isFreshTabSession = true;
+  }
+} catch (_) {
+  isFreshTabSession = true;
+}
+
+refreshOutbox(true, false, isFreshTabSession).finally(() => {
+  connectSSE();
+});
 </script>
 </body>
 </html>
