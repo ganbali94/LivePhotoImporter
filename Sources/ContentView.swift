@@ -118,16 +118,23 @@ struct ContentView: View {
                 .frame(width: 0, height: 0)
             }
             .onAppear {
+                ensureStandardDirectories()
                 refreshInboxState()
                 refreshOutboxState()
             }
             .onChange(of: scenePhase) { phase in
-                if phase == .active {
+                switch phase {
+                case .active:
+                    wifiServer.notifyAppDidBecomeActive()
                     refreshInboxState()
                     refreshOutboxState()
                     if livePhotoModeEnabled && source == .wifiInbox && !isImporting && !isScanning {
                         scanWiFiInbox(silentIfEmpty: true)
                     }
+                case .background:
+                    wifiServer.notifyAppDidEnterBackground()
+                default:
+                    break
                 }
             }
             .onChange(of: livePhotoModeEnabled) { enabled in
@@ -1094,9 +1101,16 @@ struct ContentView: View {
         }
     }
 
+    private func ensureStandardDirectories() {
+        let fm = FileManager.default
+        try? fm.createDirectory(at: LivePhotoEngine.wifiInboxDirectory, withIntermediateDirectories: true)
+        try? fm.createDirectory(at: LivePhotoEngine.wifiOutboxDirectory, withIntermediateDirectories: true)
+    }
+
     private func clearInbox() {
         do {
             let removed = try LivePhotoEngine.clearInboxDirectory()
+            ensureStandardDirectories()
             if source == .wifiInbox {
                 pairs = []
                 orphanPhotos = []
