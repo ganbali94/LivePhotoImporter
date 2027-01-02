@@ -878,7 +878,8 @@ private final class HTTPConnectionHandler {
             return
         }
 
-        if (method == "GET" || method == "HEAD") && path == "/download" {
+        // 同时兼容 /download?path=... 与 /download/<文件名>?path=...，避免老旧安卓浏览器忽略 Content-Disposition 存成 download.bin
+        if (method == "GET" || method == "HEAD") && (path == "/download" || path.hasPrefix("/download/")) {
             let relPath = components?.queryItems?.first(where: { $0.name == "path" })?.value ?? ""
             handleSingleFileDownload(relativePath: relPath, headers: headers, headOnly: method == "HEAD")
             return
@@ -1233,8 +1234,9 @@ private final class HTTPConnectionHandler {
 
         let fileName = targetURL.lastPathComponent
         let disposition = Self.contentDispositionAttachment(filename: fileName)
+        let mimeType = Self.mimeType(for: fileName)
         var header = isPartial ? "HTTP/1.1 206 Partial Content\r\n" : "HTTP/1.1 200 OK\r\n"
-        header += "Content-Type: application/octet-stream\r\n"
+        header += "Content-Type: \(mimeType)\r\n"
         header += "Content-Length: \(lengthToSend)\r\n"
         if isPartial {
             header += "Content-Range: bytes \(rangeStart)-\(rangeEnd)/\(sizeNum)\r\n"
@@ -1725,6 +1727,32 @@ private final class HTTPConnectionHandler {
         return formatter.string(from: date)
     }
 
+    private static func mimeType(for filename: String) -> String {
+        let ext = (filename as NSString).pathExtension.lowercased()
+        switch ext {
+        case "mov": return "video/quicktime"
+        case "mp4", "m4v": return "video/mp4"
+        case "mkv": return "video/x-matroska"
+        case "avi": return "video/x-msvideo"
+        case "webm": return "video/webm"
+        case "jpg", "jpeg": return "image/jpeg"
+        case "png": return "image/png"
+        case "gif": return "image/gif"
+        case "webp": return "image/webp"
+        case "heic": return "image/heic"
+        case "heif": return "image/heif"
+        case "mp3": return "audio/mpeg"
+        case "m4a": return "audio/mp4"
+        case "wav": return "audio/wav"
+        case "flac": return "audio/flac"
+        case "pdf": return "application/pdf"
+        case "zip": return "application/zip"
+        case "txt", "log", "md": return "text/plain; charset=utf-8"
+        case "json": return "application/json; charset=utf-8"
+        default: return "application/octet-stream"
+        }
+    }
+
     private static func evaluateByteRange(
         rangeHeader: String?,
         ifRangeHeader: String?,
@@ -1857,7 +1885,7 @@ private final class HTTPConnectionHandler {
 <title>文件传输助手 · Wi-Fi 双向传输</title>
 <style>
   *{box-sizing:border-box}
-  body{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,"Microsoft YaHei",sans-serif;background:#f3f5f8;margin:0;padding:24px 16px;color:#1f2937;-webkit-text-size-adjust:100%}
+  body{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,"Microsoft YaHei",sans-serif;background:#f3f5f8;margin:0;padding:24px 16px;color:#1f2937}
   .wrap{max-width:740px;margin:0 auto}
   .header{margin-bottom:16px}
   h1{font-size:22px;margin:0 0 6px}
@@ -1866,28 +1894,27 @@ private final class HTTPConnectionHandler {
   .banner.show{display:flex}
   .banner.mode-bg{background:#fffbeb;border:1px solid #fde68a;color:#92400e}
   .banner.mode-stopped,.banner.mode-error{background:#fef2f2;border:1px solid #fecaca;color:#991b1b;border-radius:12px;padding:11px 15px;font-size:13px}
-  .banner-msg{flex:1;min-width:200px;font-weight:400}
+  .banner-msg{flex:1;min-width:200px;font-weight:400;margin-right:10px}
   .banner.mode-stopped .banner-msg,.banner.mode-error .banner-msg{font-weight:500}
-  .banner-btn{display:none;margin-left:12px;border-radius:8px;padding:6px 13px;font-size:12.5px;font-weight:600;cursor:pointer;white-space:nowrap;transition:background-color .15s,border-color .15s,opacity .15s;-webkit-tap-highlight-color:transparent}
+  .banner-btn{display:none;border-radius:8px;padding:6px 13px;font-size:12.5px;font-weight:600;cursor:pointer;white-space:nowrap;transition:background-color .15s,border-color .15s,opacity .15s}
   .banner.mode-stopped .banner-btn,.banner.mode-error .banner-btn{display:inline-flex;align-items:center;justify-content:center;background:#dc2626;color:#fff;border:0;padding:7px 14px}
   .banner.mode-stopped .banner-btn:hover:not(:disabled),.banner.mode-error .banner-btn:hover:not(:disabled){background:#b91c1c}
   .banner-btn:disabled{opacity:.55;cursor:not-allowed}
   .tabs{display:flex;margin-bottom:16px;background:#e5e7eb;padding:4px;border-radius:12px}
-  .tab{flex:1;border:0;background:transparent;padding:10px 12px;border-radius:9px;font-size:14px;font-weight:600;color:#4b5563;cursor:pointer;transition:.15s;-webkit-tap-highlight-color:transparent}
+  .tab{flex:1;border:0;background:transparent;padding:10px 12px;border-radius:9px;font-size:14px;font-weight:600;color:#4b5563;cursor:pointer;transition:.15s;line-height:1.35}
   .tab + .tab{margin-left:8px}
-  .tab-sub{display:inline}
+  .tab-sub{font-weight:600}
   .tab.active{background:#fff;color:#0a84ff;box-shadow:0 2px 6px rgba(0,0,0,.08)}
   .card{background:#fff;border-radius:16px;padding:22px;box-shadow:0 8px 26px rgba(0,0,0,.06)}
   .panel{display:none}
   .panel.active{display:block}
   p.desc{font-size:14px;line-height:1.65;color:#4b5563;margin:0 0 16px}
-  /* 使用 margin 替代 flex gap，彻底兼容旧版安卓内置浏览器，同时与桌面端 10px 间距完全一致 */
-  .btns{display:flex;flex-wrap:wrap;margin:0 -10px 2px 0;align-items:center}
-  button.btn,a.btn{display:inline-flex;align-items:center;justify-content:center;min-height:42px;padding:0 18px;border:0;border-radius:10px;font-size:14px;font-weight:600;cursor:pointer;text-decoration:none;background:#0a84ff;color:#fff;transition:background-color .15s,opacity .15s;white-space:nowrap;-webkit-tap-highlight-color:transparent}
-  .btns > .btn{margin:0 10px 10px 0}
+  .btns{display:flex;flex-wrap:wrap;margin:0 -5px 4px -5px;align-items:center}
+  .btns > button.btn,.btns > a.btn{margin:0 5px 10px 5px}
+  button.btn,a.btn{display:inline-flex;align-items:center;justify-content:center;min-height:42px;padding:0 18px;border:0;border-radius:10px;font-size:14px;font-weight:600;cursor:pointer;text-decoration:none;background:#0a84ff;color:#fff;transition:background-color .15s,opacity .15s;white-space:nowrap}
   button.btn:hover:not(:disabled),a.btn:hover:not(.disabled){background:#006fe6}
   button.btn.secondary,a.btn.secondary{background:#e5e7eb;color:#111827}
-  button.btn.secondary:hover:not(:disabled),a.btn.secondary:hover:not(.disabled){background:#d1d5db}
+  button.btn.secondary:hover:not(:disabled),a.btn.secondary:hover:not(:disabled){background:#d1d5db}
   button.btn.emerald,a.btn.emerald{background:#14a874;color:#fff}
   button.btn.emerald:hover:not(:disabled),a.btn.emerald:hover:not(.disabled){background:#0f8f62}
   button.btn.indigo,a.btn.indigo{background:#5b67e6;color:#fff}
@@ -1914,8 +1941,8 @@ private final class HTTPConnectionHandler {
   .log-box{display:none;margin-top:10px;border:1px solid #e5e7eb;border-radius:10px;background:#fafbfc;overflow:hidden}
   .log-box.show{display:block}
   .log-head{display:flex;align-items:center;justify-content:space-between;padding:6px 10px;background:#f3f4f6;border-bottom:1px solid #e5e7eb;font-size:12px;color:#4b5563}
-  .log-title{font-weight:600}
-  .log-clear{margin-left:8px;flex-shrink:0;border:1px solid #d1d5db;background:#fff;color:#4b5563;border-radius:6px;padding:2px 9px;font-size:11.5px;font-weight:500;cursor:pointer;line-height:1.5;transition:background-color .15s,color .15s,border-color .15s}
+  .log-title{font-weight:600;margin-right:8px}
+  .log-clear{border:1px solid #d1d5db;background:#fff;color:#4b5563;border-radius:6px;padding:2px 9px;font-size:11.5px;font-weight:500;cursor:pointer;line-height:1.5;transition:background-color .15s,color .15s,border-color .15s}
   .log-clear:hover:not(:disabled){background:#fee2e2;border-color:#fca5a5;color:#b91c1c}
   .log-clear:disabled{opacity:.45;cursor:not-allowed}
   .log{padding:8px 10px;font-size:12px;line-height:1.55;color:#6b7280;max-height:96px;overflow-y:auto;white-space:pre-line;word-break:break-word;overflow-wrap:anywhere}
@@ -1925,22 +1952,20 @@ private final class HTTPConnectionHandler {
   .sec-box{margin-top:14px;border:1px solid #e5e7eb;border-radius:10px;overflow:hidden;background:#fff}
   .sec-head{display:flex;align-items:center;justify-content:space-between;padding:9px 14px;background:#f8fafc;border-bottom:1px solid #e5e7eb;font-size:12.5px;color:#334155}
   .sec-head-left{display:flex;align-items:center;font-weight:600}
-  .sec-head-left > * + *{margin-left:7px}
-  .sec-dot{width:8px;height:8px;border-radius:50%;display:inline-block;background:#0a84ff;flex-shrink:0}
-  .sec-meta{font-weight:500;color:#64748b}
+  .sec-dot{width:8px;height:8px;border-radius:50%;display:inline-block;background:#0a84ff;flex-shrink:0;margin-right:7px}
+  .sec-meta{font-weight:500;color:#64748b;margin-left:4px}
   .sec-list{max-height:360px;overflow-y:auto}
   .done-box{display:none;margin-top:12px;border:1px solid #d1fae5;border-radius:10px;overflow:hidden;background:#fff}
   .done-box.show{display:block}
-  .done-head{display:flex;align-items:center;justify-content:space-between;padding:8px 14px;background:#ecfdf5;font-size:12.5px;color:#065f46;user-select:none}
-  .done-toggle{display:inline-flex;align-items:center;border:0;background:transparent;padding:2px 0;font:inherit;font-weight:600;color:#065f46;cursor:pointer;-webkit-tap-highlight-color:transparent}
-  .done-toggle > * + *{margin-left:7px}
+  .done-head{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;padding:8px 14px;background:#ecfdf5;font-size:12.5px;color:#065f46;user-select:none}
+  .done-toggle{display:inline-flex;align-items:center;border:0;background:transparent;padding:2px 0;font:inherit;font-weight:600;color:#065f46;cursor:pointer;margin-right:10px}
   .done-toggle:hover{color:#047857}
-  .done-arrow{display:inline-block;width:12px;text-align:center;font-size:11px;transition:transform .15s}
+  .done-arrow{display:inline-block;width:12px;text-align:center;font-size:11px;transition:transform .15s;margin-right:6px}
   .done-box.open .done-arrow{transform:rotate(90deg)}
   .done-box.open .done-head{border-bottom:1px solid #d1fae5}
-  .done-meta{font-weight:500;color:#047857}
-  .done-actions{display:inline-flex;align-items:center;flex-wrap:wrap;margin:0 -8px -6px 10px}
-  .done-actions > button{margin:0 8px 6px 0}
+  .done-meta{font-weight:500;color:#047857;margin-left:4px}
+  .done-actions{display:inline-flex;align-items:center;flex-wrap:wrap}
+  .done-actions > button + button{margin-left:8px}
   .done-delete{border:1px solid #fecaca;background:#fff;color:#dc2626;border-radius:6px;padding:3px 10px;font-size:11.5px;font-weight:500;cursor:pointer;line-height:1.45;transition:background-color .15s,border-color .15s,color .15s}
   .done-delete:hover:not(:disabled){background:#fee2e2;border-color:#f87171;color:#b91c1c}
   .done-delete:disabled{opacity:.45;cursor:not-allowed}
@@ -1950,14 +1975,13 @@ private final class HTTPConnectionHandler {
   .done-list{display:none;max-height:240px;overflow-y:auto}
   .done-box.open .done-list{display:block}
   .row{display:flex;align-items:center;justify-content:space-between;padding:10px 14px;border-bottom:1px solid #f0f2f5;font-size:13px}
-  .row > * + *{margin-left:10px}
   .row:last-child{border-bottom:0}
   .row.is-done{background:#fcfdfc}
-  .row-name{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;flex:1;min-width:0;font-weight:500}
+  .row-name{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;flex:1;min-width:0;font-weight:500;margin-right:10px}
   .row.is-done .row-name{color:#6b7280;font-weight:400}
-  .done-tag{flex-shrink:0;background:#dcfce7;color:#15803d;padding:2px 7px;border-radius:999px;font-size:11px;font-weight:600;white-space:nowrap}
-  .row-size{flex-shrink:0;color:#6b7280;font-size:12px;white-space:nowrap}
-  .dl-link{flex-shrink:0;background:#eef6ff;color:#0a84ff;padding:5px 11px;border-radius:7px;font-size:12px;font-weight:600;text-decoration:none;white-space:nowrap;-webkit-tap-highlight-color:transparent}
+  .done-tag{background:#dcfce7;color:#15803d;padding:2px 7px;border-radius:999px;font-size:11px;font-weight:600;white-space:nowrap;margin-right:8px}
+  .row-size{color:#6b7280;font-size:12px;white-space:nowrap;margin-right:10px}
+  .dl-link{background:#eef6ff;color:#0a84ff;padding:5px 11px;border-radius:7px;font-size:12px;font-weight:600;text-decoration:none;white-space:nowrap;flex-shrink:0}
   .dl-link:hover{background:#dbeafe}
   .dl-link.redl{background:#f3f4f6;color:#4b5563}
   .dl-link.redl:hover{background:#e5e7eb;color:#111827}
@@ -1968,45 +1992,36 @@ private final class HTTPConnectionHandler {
   details.adv summary:hover{color:#1f2937}
   .adv-body{margin-top:10px;background:#f8fafc;border:1px solid #e2e8f0;border-radius:10px;padding:14px 16px;line-height:1.65}
   .adv-intro{margin:0 0 10px;color:#475569}
-  .adv-steps{margin:0;padding-left:18px;display:flex;flex-direction:column}
+  .adv-steps{margin:0;padding-left:18px}
   .adv-steps > li + li{margin-top:10px}
-  .code-line{display:flex;align-items:center;flex-wrap:wrap;margin:5px -8px -6px 0}
-  .code-line > *{margin:0 8px 6px 0}
-  code.inline{background:#fff;border:1px solid #cbd5e1;color:#0f172a;padding:4px 8px;border-radius:6px;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:12px;word-break:break-all}
-  .copy-group{display:inline-flex;align-items:center;flex-wrap:wrap;margin:5px -6px -6px 0}
-  .copy-group > *{margin:0 6px 6px 0}
-  /* 手机端自适应排版（≤640px 生效，完全不影响桌面浏览器） */
-  @media (max-width:640px){
+  .code-line{display:flex;align-items:center;flex-wrap:wrap;margin-top:5px}
+  code.inline{background:#fff;border:1px solid #cbd5e1;color:#0f172a;padding:4px 8px;border-radius:6px;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:12px;word-break:break-all;margin-right:8px;margin-bottom:4px}
+  .copy-group{display:inline-flex;align-items:center;flex-wrap:wrap}
+  .copy-group > button + button{margin-left:6px}
+
+  /* 移动端窄屏响应式适配（<= 640px，不影响电脑桌面端样式） */
+  @media (max-width: 640px) {
     body{padding:14px 12px 24px}
-    .header{margin-bottom:12px}
-    h1{font-size:19px;line-height:1.3}
-    .sub{font-size:12.5px}
-    .banner{padding:10px 12px;font-size:12.5px;margin-bottom:12px}
-    .banner.mode-stopped,.banner.mode-error{padding:10px 12px;font-size:12.5px}
-    .banner-msg{min-width:0;flex-basis:100%}
-    .banner-btn{margin-left:0;margin-top:8px}
-    .tabs{margin-bottom:12px;padding:3px}
-    .tab{padding:8px 6px;font-size:13.5px;line-height:1.3;text-align:center}
-    .tab + .tab{margin-left:4px}
-    .tab-sub{display:block;font-size:11px;font-weight:500;opacity:.78;margin-top:2px}
+    h1{font-size:20px}
     .card{padding:16px 14px;border-radius:14px}
-    p.desc{font-size:13px;line-height:1.6;margin-bottom:14px}
-    .btns{margin:0 -8px 4px 0}
-    .btns > .btn{margin:0 8px 8px 0;padding:0 10px;font-size:13px;min-height:42px;flex:1 1 calc(50% - 8px)}
+    .banner{flex-direction:column;align-items:stretch}
+    .banner-msg{margin-right:0;min-width:0}
+    .banner.mode-stopped .banner-btn,.banner.mode-error .banner-btn{width:100%;margin-top:10px}
+    .tabs{padding:4px}
+    .tab{padding:9px 6px;font-size:14px}
+    .tab-sub{display:block;font-size:12px;font-weight:500;margin-top:2px;opacity:.88}
+    .btns{margin:0 -4px 4px -4px}
+    .btns > button.btn,.btns > a.btn{margin:0 4px 8px 4px;padding:0 10px;font-size:13.5px}
+    #panelUpload .btns > button.btn{flex:1 1 calc(50% - 8px);min-width:128px}
     #btnZipAll,#btnCancelDownload{flex:1 1 calc(100% - 8px)}
-    .dl-hint{font-size:12px;padding-left:2px;margin-bottom:12px}
-    .status{padding:10px 12px;font-size:12.5px}
-    .sec-head{padding:8px 12px}
-    .done-head{flex-wrap:wrap;padding:8px 12px}
-    .done-actions{display:flex;flex-wrap:nowrap;width:100%;margin:8px 0 0 0}
-    .done-actions > button{margin:0;flex:1 1 0;text-align:center;padding:5px 8px}
-    .done-actions > button + button{margin-left:8px}
-    .row{padding:10px 12px;font-size:12.5px}
-    .row > * + *{margin-left:8px}
-    .row-size{font-size:11.5px}
-    .dl-link{padding:5px 10px;font-size:12px}
-    .empty{padding:20px 12px;font-size:12.5px}
-    .adv-body{padding:12px}
+    #btnDirectBatch,#btnRefreshOutbox,#btnDownloadDir{flex:1 1 calc(50% - 8px);min-width:128px}
+    .dl-hint{padding-left:0;font-size:12px;margin-bottom:12px}
+    .done-head{flex-direction:column;align-items:stretch}
+    .done-toggle{margin-right:0}
+    .done-actions{display:flex;width:100%;margin-top:8px}
+    .done-actions > button{flex:1;text-align:center;padding:5px 8px}
+    .row{padding:10px 11px}
+    .done-tag{display:none}
   }
 </style>
 </head>
@@ -2413,6 +2428,11 @@ async function handleSingleDownloadClick(e) {
 pendingList.addEventListener('click', handleSingleDownloadClick);
 downloadedList.addEventListener('click', handleSingleDownloadClick);
 
+function buildDownloadURL(item) {
+  const fileName = item.name || item.path.split('/').pop() || 'file';
+  return `/download/${encodeURIComponent(fileName)}?path=${encodeURIComponent(item.path)}`;
+}
+
 function syncUploadButtons() {
   btnFolder.disabled = isUploading;
   btnFiles.disabled = isUploading;
@@ -2663,21 +2683,14 @@ tabDownload.onclick = () => switchTab('download', false);
 // --- 上传逻辑（电脑 -> 手机，支持实时进度、速度、暂停/续传、停止并清理临时文件）---
 const UPLOAD_CHUNK_SIZE = 8 * 1024 * 1024;
 
-btnFolder.onclick = async () => {
-  if (isUploading || isProbingConnection) return;
-  isProbingConnection = true;
-  const connected = await ensureConnected('无法连接到手机端，未能开始上传。请确认 iPhone 保持在「文件传输助手」前台亮屏且服务已开启后，点击「重新连接」。');
-  isProbingConnection = false;
-  if (!connected) return;
+// 同步拉起文件选择框，避免 iOS Safari 因跨 await 网络探测拦截用户手势；连通性探测在选完文件开传前执行
+btnFolder.onclick = () => {
+  if (isUploading) return;
   inputFolder.value = '';
   inputFolder.click();
 };
-btnFiles.onclick = async () => {
-  if (isUploading || isProbingConnection) return;
-  isProbingConnection = true;
-  const connected = await ensureConnected('无法连接到手机端，未能开始上传。请确认 iPhone 保持在「文件传输助手」前台亮屏且服务已开启后，点击「重新连接」。');
-  isProbingConnection = false;
-  if (!connected) return;
+btnFiles.onclick = () => {
+  if (isUploading) return;
   inputFiles.value = '';
   inputFiles.click();
 };
@@ -2839,7 +2852,7 @@ async function uploadList(allFiles) {
     return;
   }
 
-  // 选完文件准备开传前再快速探测一次（避免挑选文件期间手机锁屏/断连）
+  // 选完文件准备开传前快速探测一次（兼顾 iOS Safari 同步手势与断连拦截）
   const connected = await ensureConnected('无法连接到手机端，未能开始上传。请确认 iPhone 保持在「文件传输助手」前台亮屏且服务已开启后，点击「重新连接」。');
   if (!connected) return;
 
@@ -3117,7 +3130,7 @@ btnDirectBatch.onclick = async () => {
     outboxSummary.textContent = `正在触发浏览器下载 (${i + 1}/${items.length})：${item.path}`;
 
     triggerBrowserDownload(
-      `/download?path=${encodeURIComponent(item.path)}`,
+      buildDownloadURL(item),
       item.name || item.path.split('/').pop()
     );
 
@@ -3243,7 +3256,7 @@ btnDownloadDir.onclick = async () => {
 
       const controller = new AbortController();
       currentDownloadController = controller;
-      const res = await fetch(`/download?path=${encodeURIComponent(item.path)}`, {
+      const res = await fetch(buildDownloadURL(item), {
         cache: 'no-store',
         signal: controller.signal
       });
@@ -3340,7 +3353,7 @@ function renderOutboxData(data, autoFocusIfReady) {
     pendingList.innerHTML = '<div class="empty done-empty">全部文件均已下载，手机端新添加的文件会自动出现在这里。</div>';
   } else {
     pendingList.innerHTML = pendingFilesData.map(item => {
-      const dlUrl = `/download?path=${encodeURIComponent(item.path)}`;
+      const dlUrl = buildDownloadURL(item);
       return `<div class="row">
         <span class="row-name" title="${escapeHTML(item.path)}">${escapeHTML(item.path)}</span>
         <span class="row-size">${formatSize(item.size)}</span>
@@ -3355,7 +3368,7 @@ function renderOutboxData(data, autoFocusIfReady) {
     const shouldOpen = userToggledDoneBox !== null ? userToggledDoneBox : (pendingCount === 0);
     downloadedBox.classList.toggle('open', shouldOpen);
     downloadedList.innerHTML = downloadedFilesData.map(item => {
-      const dlUrl = `/download?path=${encodeURIComponent(item.path)}`;
+      const dlUrl = buildDownloadURL(item);
       return `<div class="row is-done">
         <span class="row-name" title="${escapeHTML(item.path)}">${escapeHTML(item.path)}</span>
         <span class="done-tag">已下载</span>
