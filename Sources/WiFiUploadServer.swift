@@ -21,12 +21,17 @@ final class WiFiUploadServer: ObservableObject {
     private var connectionSeq: UInt64 = 0
     private var activeConnections: [ObjectIdentifier: HTTPConnectionHandler] = [:]
     private var sseHandlers: [ObjectIdentifier: HTTPConnectionHandler] = [:]
+    private var activeDownloadHandlers: [ObjectIdentifier: HTTPConnectionHandler] = [:]
     private var activeChunkHandlers: [String: HTTPConnectionHandler] = [:]
     private var activeChunkTempFiles: [String: URL] = [:]
     // 仅在当前会话内存中保留已下载标记，不再跨重启持久化，避免历史传输影响新会话
     private var downloadedFingerprints: Set<String> = []
     private var isAppInBackground = false
     private var idleResetWorkItem: DispatchWorkItem?
+    private var stallCheckWorkItem: DispatchWorkItem?
+    // 仅在主线程读写，管理 iOS 后台缓冲任务与冻结前主动断开逻辑
+    private var backgroundTaskID: UIBackgroundTaskIdentifier = .invalid
+    private var bgIdleEndWorkItem: DispatchWorkItem?
     private var outboxDirFD: Int32 = -1
     private var outboxWatcher: DispatchSourceFileSystemObject?
     private var outboxBroadcastWorkItem: DispatchWorkItem?
@@ -58,41 +63,125 @@ final class WiFiUploadServer: ObservableObject {
         resetDownloaded(matchingPath: relativePath)
     }
 
-    /// 手机端切到后台或锁屏时，通过 SSE 向网页发送温和提醒（附带 1 秒后台任务确保数据包发出）
+    /// 手机端切到后台或锁屏时：
+    /// 1. 立即通过 SSE 向网页发送温和提醒；
+    /// 2. 若有活跃下载/上传，向 iOS 申请完整后台缓冲时间（约 25-30 秒），短时间切出可无缝继续；
+    /// 3. 若后台缓冲即将到期（系统准备冻结 App 前 1-3 秒），主动向电脑发送 TCP RST 断开下载连接，避免浏览器死等两分钟。
     func notifyAppDidEnterBackground() {
-        var bgTask: UIBackgroundTaskIdentifier = .invalid
-        let endTask: () -> Void = {
-            if bgTask != .invalid {
-                UIApplication.shared.endBackgroundTask(bgTask)
-                bgTask = .invalid
-            }
-        }
-        bgTask = UIApplication.shared.beginBackgroundTask(withName: "NotifySSEBackground") {
-            endTask()
-        }
-        controlQueue.async { [weak self] in
-            guard let self = self else { return }
+        endBackgroundTaskOnMain()
+
+        let hasActiveTransfers: Bool = controlQueue.sync {
             self.isAppInBackground = true
             self.cancelIdleResetOnControlQueue()
+            self.stallCheckWorkItem?.cancel()
+            self.stallCheckWorkItem = nil
             for handler in self.sseHandlers.values {
                 handler.sendSSEEvent(event: "app_background", data: "bg")
             }
+            return !self.activeDownloadHandlers.isEmpty || !self.activeChunkHandlers.isEmpty
         }
-        DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) {
-            endTask()
+
+        backgroundTaskID = UIApplication.shared.beginBackgroundTask(withName: "WiFiTransferGracePeriod") { [weak self] in
+            self?.handleBackgroundTaskExpiringOnMain()
+        }
+
+        if !hasActiveTransfers {
+            // 当前无活跃传输：仅保留 1.5 秒确保 SSE 提醒送达后即刻释放后台任务省电
+            scheduleIdleEndBackgroundTaskOnMain(after: 1.5)
         }
     }
 
-    /// 手机端回到前台时，通知网页自动收起后台提醒，并兜底清理无主残留的 .uploading 临时文件
+    /// 手机端回到前台时：释放后台任务、收起网页温和提醒、兜底清理残余临时文件，并检测/重置被冻结僵死的旧下载连接
     func notifyAppDidBecomeActive() {
+        endBackgroundTaskOnMain()
+
         controlQueue.async { [weak self] in
             guard let self = self else { return }
             self.isAppInBackground = false
+            self.stallCheckWorkItem?.cancel()
+            self.stallCheckWorkItem = nil
             for handler in self.sseHandlers.values {
                 handler.sendSSEEvent(event: "app_active", data: "active")
             }
             self.cleanupOrphanUploadingTempFilesOnControlQueue(protectActiveTemps: true)
+
+            // 第二道保险：快照当前仍挂着的下载连接，2 秒后若 0 字节推进则判定已僵死，主动发 RST 唤醒浏览器续传
+            let downloadSnapshot: [(ObjectIdentifier, HTTPConnectionHandler, UInt64)] = self.activeDownloadHandlers.map { key, handler in
+                (key, handler, handler.currentBytesSent())
+            }
+            guard !downloadSnapshot.isEmpty else { return }
+
+            let checkItem = DispatchWorkItem { [weak self] in
+                guard let self = self, !self.isAppInBackground else { return }
+                self.stallCheckWorkItem = nil
+                var resetCount = 0
+                for (key, handler, prevBytes) in downloadSnapshot {
+                    if let current = self.activeDownloadHandlers[key],
+                       current === handler,
+                       current.currentBytesSent() == prevBytes {
+                        self.activeDownloadHandlers.removeValue(forKey: key)
+                        current.forceAbortForSuspension()
+                        resetCount += 1
+                    }
+                }
+                if resetCount > 0 {
+                    DispatchQueue.main.async {
+                        self.lastDownloadEvent = "已重置停滞的旧下载连接，点击浏览器「继续」即可断点续传"
+                    }
+                }
+            }
+            self.stallCheckWorkItem = checkItem
+            self.controlQueue.asyncAfter(deadline: .now() + 2.0, execute: checkItem)
         }
+    }
+
+    private func scheduleIdleEndBackgroundTaskOnMain(after delay: TimeInterval) {
+        bgIdleEndWorkItem?.cancel()
+        guard backgroundTaskID != .invalid else { return }
+        let work = DispatchWorkItem { [weak self] in
+            self?.endBackgroundTaskOnMain()
+        }
+        bgIdleEndWorkItem = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
+    }
+
+    private func endBackgroundTaskOnMain() {
+        bgIdleEndWorkItem?.cancel()
+        bgIdleEndWorkItem = nil
+        if backgroundTaskID != .invalid {
+            let taskID = backgroundTaskID
+            backgroundTaskID = .invalid
+            UIApplication.shared.endBackgroundTask(taskID)
+        }
+    }
+
+    private func handleBackgroundTaskExpiringOnMain() {
+        bgIdleEndWorkItem?.cancel()
+        bgIdleEndWorkItem = nil
+
+        let (downloads, chunks): ([HTTPConnectionHandler], [HTTPConnectionHandler]) = controlQueue.sync {
+            let dl = Array(self.activeDownloadHandlers.values)
+            let ch = Array(self.activeChunkHandlers.values)
+            self.activeDownloadHandlers.removeAll()
+            self.activeChunkHandlers.removeAll()
+            return (dl, ch)
+        }
+
+        let handlersToAbort = downloads + chunks
+        for handler in handlersToAbort {
+            handler.forceAbortForSuspension()
+        }
+
+        if !downloads.isEmpty {
+            self.lastDownloadEvent = "后台即将暂停，已通知电脑断开连接（返回 App 后点浏览器「继续」即可断点续传）"
+        }
+
+        if !handlersToAbort.isEmpty {
+            // 留出 120ms 给内核网卡将 TCP RST 包发出，再同步结束后台任务
+            Thread.sleep(forTimeInterval: 0.12)
+        }
+
+        endBackgroundTaskOnMain()
     }
 
     private func cleanupOrphanUploadingTempFilesOnControlQueue(protectActiveTemps: Bool) {
@@ -122,6 +211,7 @@ final class WiFiUploadServer: ObservableObject {
 
     deinit {
         idleResetWorkItem?.cancel()
+        stallCheckWorkItem?.cancel()
         outboxBroadcastWorkItem?.cancel()
         outboxWatcher?.cancel()
         listener?.cancel()
@@ -220,6 +310,7 @@ final class WiFiUploadServer: ObservableObject {
             activeConnections.removeAll()
             sseHandlers.removeAll()
         }
+        activeDownloadHandlers.removeAll()
         activeChunkHandlers.removeAll()
         for tempURL in activeChunkTempFiles.values {
             try? FileManager.default.removeItem(at: tempURL)
@@ -227,9 +318,12 @@ final class WiFiUploadServer: ObservableObject {
         activeChunkTempFiles.removeAll()
         idleResetWorkItem?.cancel()
         idleResetWorkItem = nil
+        stallCheckWorkItem?.cancel()
+        stallCheckWorkItem = nil
         downloadedFingerprints.removeAll()
 
         DispatchQueue.main.async {
+            self.endBackgroundTaskOnMain()
             self.isRunning = false
             self.serverURLString = nil
         }
@@ -406,6 +500,21 @@ final class WiFiUploadServer: ObservableObject {
                     return self.isAppInBackground
                 }
             },
+            onRegisterDownload: { [weak self] downloadHandler in
+                guard let self = self else { return }
+                self.controlQueue.async {
+                    let key = ObjectIdentifier(downloadHandler)
+                    if self.activeConnections[key] != nil {
+                        self.activeDownloadHandlers[key] = downloadHandler
+                        if self.isAppInBackground {
+                            DispatchQueue.main.async {
+                                self.bgIdleEndWorkItem?.cancel()
+                                self.bgIdleEndWorkItem = nil
+                            }
+                        }
+                    }
+                }
+            },
             onSnapshotDownloaded: { [weak self] validFingerprints, clearFirst in
                 guard let self = self else { return [] }
                 return self.snapshotDownloadedFingerprints(pruningWith: validFingerprints, clearFirst: clearFirst)
@@ -452,9 +561,18 @@ final class WiFiUploadServer: ObservableObject {
                     let key = ObjectIdentifier(finishedHandler)
                     self.activeConnections.removeValue(forKey: key)
                     let wasSSE = self.sseHandlers.removeValue(forKey: key) != nil
+                    let wasDownload = self.activeDownloadHandlers.removeValue(forKey: key) != nil
+                    let beforeChunks = self.activeChunkHandlers.count
                     self.activeChunkHandlers = self.activeChunkHandlers.filter { $0.value !== finishedHandler }
+                    let wasChunk = self.activeChunkHandlers.count != beforeChunks
                     if wasSSE {
                         self.scheduleIdleResetIfNoSSEOnControlQueue()
+                    }
+                    if (wasDownload || wasChunk) && self.isAppInBackground
+                        && self.activeDownloadHandlers.isEmpty && self.activeChunkHandlers.isEmpty {
+                        DispatchQueue.main.async {
+                            self.scheduleIdleEndBackgroundTaskOnMain(after: 1.5)
+                        }
                     }
                 }
             }
@@ -508,6 +626,7 @@ private final class HTTPConnectionHandler {
     private let onFileSaved: (String) -> Void
     private let onDownloadActivity: (String) -> Void
     private let onRegisterSSE: (HTTPConnectionHandler) -> Bool
+    private let onRegisterDownload: (HTTPConnectionHandler) -> Void
     private let onSnapshotDownloaded: (Set<String>?, Bool) -> Set<String>
     private let onMarkDownloaded: ([String]) -> Void
     private let onResetDownloaded: (String?) -> Void
@@ -533,6 +652,8 @@ private final class HTTPConnectionHandler {
     private var readHandle: FileHandle?
     private var displayName = ""
     private var closed = false
+    private let progressLock = NSLock()
+    private var bytesSentCount: UInt64 = 0
 
     private static let maxHeaderBytes = 65536
     private static let streamChunkSize = 65536
@@ -545,6 +666,7 @@ private final class HTTPConnectionHandler {
         onFileSaved: @escaping (String) -> Void,
         onDownloadActivity: @escaping (String) -> Void,
         onRegisterSSE: @escaping (HTTPConnectionHandler) -> Bool,
+        onRegisterDownload: @escaping (HTTPConnectionHandler) -> Void,
         onSnapshotDownloaded: @escaping (Set<String>?, Bool) -> Set<String>,
         onMarkDownloaded: @escaping ([String]) -> Void,
         onResetDownloaded: @escaping (String?) -> Void,
@@ -561,6 +683,7 @@ private final class HTTPConnectionHandler {
         self.onFileSaved = onFileSaved
         self.onDownloadActivity = onDownloadActivity
         self.onRegisterSSE = onRegisterSSE
+        self.onRegisterDownload = onRegisterDownload
         self.onSnapshotDownloaded = onSnapshotDownloaded
         self.onMarkDownloaded = onMarkDownloaded
         self.onResetDownloaded = onResetDownloaded
@@ -588,6 +711,28 @@ private final class HTTPConnectionHandler {
         queue.async { [weak self] in
             self?.cleanupAndFinish(deleteTemp: true)
         }
+    }
+
+    /// 后台即将被 iOS 冻结或检测到僵死连接时调用：立即下发 TCP RST，让电脑端浏览器立刻结束干等并进入可续传状态
+    func forceAbortForSuspension() {
+        connection.forceCancel()
+        queue.async { [weak self] in
+            self?.cleanupAndFinish(deleteTemp: true)
+        }
+    }
+
+    func currentBytesSent() -> UInt64 {
+        progressLock.lock()
+        let count = bytesSentCount
+        progressLock.unlock()
+        return count
+    }
+
+    private func recordBytesSent(_ count: Int) {
+        guard count > 0 else { return }
+        progressLock.lock()
+        bytesSentCount &+= UInt64(count)
+        progressLock.unlock()
     }
 
     func sendSSEEvent(event: String, data: String) {
@@ -1159,6 +1304,7 @@ private final class HTTPConnectionHandler {
         }
 
         self.readHandle = handle
+        onRegisterDownload(self)
         if isPartial && rangeStart > 0 {
             onDownloadActivity("电脑正在断点续传：\(fileName)")
         } else {
@@ -1244,6 +1390,7 @@ private final class HTTPConnectionHandler {
                         if error != nil {
                             self.cleanupAndFinish(deleteTemp: true)
                         } else {
+                            self.recordBytesSent(chunk.count)
                             self.streamSingleFileNextChunk(
                                 fileName: fileName,
                                 fingerprint: fingerprint,
@@ -1285,6 +1432,7 @@ private final class HTTPConnectionHandler {
             return
         }
 
+        onRegisterDownload(self)
         let filesInput = targetEntries.map { (relativePath: $0.item.relativePath, fileURL: $0.item.fileURL) }
         let fingerprints = targetEntries.map { $0.fp }
         onDownloadActivity("正在准备无压缩 ZIP（\(filesInput.count) 个文件）…")
@@ -1408,6 +1556,7 @@ private final class HTTPConnectionHandler {
                     if error != nil {
                         self.cleanupAndFinish(deleteTemp: true)
                     } else {
+                        self.recordBytesSent(chunk.count)
                         self.streamZipEntryFileData(
                             plan: plan,
                             index: index,
