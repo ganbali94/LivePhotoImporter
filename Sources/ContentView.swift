@@ -545,6 +545,8 @@ struct ContentView: View {
             }
         } header: {
             Text("手机 → 电脑：无线导出到电脑")
+        } footer: {
+            Text("支持从「文件」选择任意文件，或从「照片」导出原图、视频及实况双文件（HEIC/JPG + 同名 MOV）放入待导出区。")
         }
     }
 
@@ -638,7 +640,7 @@ struct ContentView: View {
             }
             .textCase(nil)
         } footer: {
-            Text("支持从「文件」选择任意文件，或从「照片」导出原图、视频及实况双文件（HEIC/JPG + 同名 MOV）放入待导出区；开启顶部 Wi-Fi 开关后在电脑浏览器切换到「导出到电脑」即可单文件下载或一键无压缩打包 ZIP 下载。")
+            Text("开启顶部 Wi-Fi 开关后，在电脑浏览器切换到「导出到电脑」即可单文件下载、一键逐个下载或无压缩打包 ZIP 下载。")
         }
     }
 
