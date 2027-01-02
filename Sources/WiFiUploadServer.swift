@@ -1857,30 +1857,34 @@ private final class HTTPConnectionHandler {
 <title>文件传输助手 · Wi-Fi 双向传输</title>
 <style>
   *{box-sizing:border-box}
-  body{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,"Microsoft YaHei",sans-serif;background:#f3f5f8;margin:0;padding:24px 16px;color:#1f2937}
+  body{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,"Microsoft YaHei",sans-serif;background:#f3f5f8;margin:0;padding:24px 16px;color:#1f2937;-webkit-text-size-adjust:100%}
   .wrap{max-width:740px;margin:0 auto}
   .header{margin-bottom:16px}
   h1{font-size:22px;margin:0 0 6px}
-  .sub{font-size:13px;color:#6b7280;margin:0}
-  .banner{display:none;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;border-radius:10px;padding:9px 14px;margin-bottom:14px;font-size:12.5px;line-height:1.55}
+  .sub{font-size:13px;color:#6b7280;margin:0;line-height:1.5}
+  .banner{display:none;align-items:center;justify-content:space-between;flex-wrap:wrap;border-radius:10px;padding:9px 14px;margin-bottom:14px;font-size:12.5px;line-height:1.55}
   .banner.show{display:flex}
   .banner.mode-bg{background:#fffbeb;border:1px solid #fde68a;color:#92400e}
   .banner.mode-stopped,.banner.mode-error{background:#fef2f2;border:1px solid #fecaca;color:#991b1b;border-radius:12px;padding:11px 15px;font-size:13px}
   .banner-msg{flex:1;min-width:200px;font-weight:400}
   .banner.mode-stopped .banner-msg,.banner.mode-error .banner-msg{font-weight:500}
-  .banner-btn{display:none;border-radius:8px;padding:6px 13px;font-size:12.5px;font-weight:600;cursor:pointer;white-space:nowrap;transition:background-color .15s,border-color .15s,opacity .15s}
-  .banner.mode-stopped .banner-btn,.banner.mode-error .banner-btn{display:inline-flex;align-items:center;background:#dc2626;color:#fff;border:0;padding:7px 14px}
+  .banner-btn{display:none;margin-left:12px;border-radius:8px;padding:6px 13px;font-size:12.5px;font-weight:600;cursor:pointer;white-space:nowrap;transition:background-color .15s,border-color .15s,opacity .15s;-webkit-tap-highlight-color:transparent}
+  .banner.mode-stopped .banner-btn,.banner.mode-error .banner-btn{display:inline-flex;align-items:center;justify-content:center;background:#dc2626;color:#fff;border:0;padding:7px 14px}
   .banner.mode-stopped .banner-btn:hover:not(:disabled),.banner.mode-error .banner-btn:hover:not(:disabled){background:#b91c1c}
   .banner-btn:disabled{opacity:.55;cursor:not-allowed}
-  .tabs{display:flex;gap:8px;margin-bottom:16px;background:#e5e7eb;padding:4px;border-radius:12px}
-  .tab{flex:1;border:0;background:transparent;padding:10px 12px;border-radius:9px;font-size:14px;font-weight:600;color:#4b5563;cursor:pointer;transition:.15s}
+  .tabs{display:flex;margin-bottom:16px;background:#e5e7eb;padding:4px;border-radius:12px}
+  .tab{flex:1;border:0;background:transparent;padding:10px 12px;border-radius:9px;font-size:14px;font-weight:600;color:#4b5563;cursor:pointer;transition:.15s;-webkit-tap-highlight-color:transparent}
+  .tab + .tab{margin-left:8px}
+  .tab-sub{display:inline}
   .tab.active{background:#fff;color:#0a84ff;box-shadow:0 2px 6px rgba(0,0,0,.08)}
   .card{background:#fff;border-radius:16px;padding:22px;box-shadow:0 8px 26px rgba(0,0,0,.06)}
   .panel{display:none}
   .panel.active{display:block}
   p.desc{font-size:14px;line-height:1.65;color:#4b5563;margin:0 0 16px}
-  .btns{display:flex;gap:10px;flex-wrap:wrap;margin-bottom:12px;align-items:center}
-  button.btn,a.btn{display:inline-flex;align-items:center;justify-content:center;gap:6px;min-height:42px;padding:0 18px;border:0;border-radius:10px;font-size:14px;font-weight:600;cursor:pointer;text-decoration:none;background:#0a84ff;color:#fff;transition:background-color .15s,opacity .15s;white-space:nowrap}
+  /* 使用 margin 替代 flex gap，彻底兼容旧版安卓内置浏览器，同时与桌面端 10px 间距完全一致 */
+  .btns{display:flex;flex-wrap:wrap;margin:0 -10px 2px 0;align-items:center}
+  button.btn,a.btn{display:inline-flex;align-items:center;justify-content:center;min-height:42px;padding:0 18px;border:0;border-radius:10px;font-size:14px;font-weight:600;cursor:pointer;text-decoration:none;background:#0a84ff;color:#fff;transition:background-color .15s,opacity .15s;white-space:nowrap;-webkit-tap-highlight-color:transparent}
+  .btns > .btn{margin:0 10px 10px 0}
   button.btn:hover:not(:disabled),a.btn:hover:not(.disabled){background:#006fe6}
   button.btn.secondary,a.btn.secondary{background:#e5e7eb;color:#111827}
   button.btn.secondary:hover:not(:disabled),a.btn.secondary:hover:not(.disabled){background:#d1d5db}
@@ -1898,7 +1902,7 @@ private final class HTTPConnectionHandler {
   button.btn.small:hover:not(:disabled){background:#e2e8f0}
   button.btn:disabled,a.btn.disabled{opacity:.42;pointer-events:none;cursor:not-allowed}
   .dl-hint{font-size:12.5px;line-height:1.55;color:#64748b;margin:0 0 14px;padding-left:10px}
-  .status{background:#f9fafb;border:1px solid #e5e7eb;border-radius:10px;padding:12px 14px;font-size:13px;line-height:1.65;min-height:44px}
+  .status{background:#f9fafb;border:1px solid #e5e7eb;border-radius:10px;padding:12px 14px;font-size:13px;line-height:1.65;min-height:44px;word-break:break-word;overflow-wrap:anywhere}
   .status-meta{color:#4b5563;font-size:12.5px;margin-top:3px;font-variant-numeric:tabular-nums}
   .status-meta.paused{color:#b45309;font-weight:500}
   progress{width:100%;height:10px;margin-top:10px;display:none;appearance:none;-webkit-appearance:none;border:0;border-radius:999px;overflow:hidden;background:#e5e7eb}
@@ -1909,31 +1913,34 @@ private final class HTTPConnectionHandler {
   progress.paused::-moz-progress-bar{background:#d97706}
   .log-box{display:none;margin-top:10px;border:1px solid #e5e7eb;border-radius:10px;background:#fafbfc;overflow:hidden}
   .log-box.show{display:block}
-  .log-head{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:6px 10px;background:#f3f4f6;border-bottom:1px solid #e5e7eb;font-size:12px;color:#4b5563}
+  .log-head{display:flex;align-items:center;justify-content:space-between;padding:6px 10px;background:#f3f4f6;border-bottom:1px solid #e5e7eb;font-size:12px;color:#4b5563}
   .log-title{font-weight:600}
-  .log-clear{border:1px solid #d1d5db;background:#fff;color:#4b5563;border-radius:6px;padding:2px 9px;font-size:11.5px;font-weight:500;cursor:pointer;line-height:1.5;transition:background-color .15s,color .15s,border-color .15s}
+  .log-clear{margin-left:8px;flex-shrink:0;border:1px solid #d1d5db;background:#fff;color:#4b5563;border-radius:6px;padding:2px 9px;font-size:11.5px;font-weight:500;cursor:pointer;line-height:1.5;transition:background-color .15s,color .15s,border-color .15s}
   .log-clear:hover:not(:disabled){background:#fee2e2;border-color:#fca5a5;color:#b91c1c}
   .log-clear:disabled{opacity:.45;cursor:not-allowed}
-  .log{padding:8px 10px;font-size:12px;line-height:1.55;color:#6b7280;max-height:96px;overflow-y:auto;white-space:pre-line}
+  .log{padding:8px 10px;font-size:12px;line-height:1.55;color:#6b7280;max-height:96px;overflow-y:auto;white-space:pre-line;word-break:break-word;overflow-wrap:anywhere}
   .ok{color:#059669;font-weight:600}
   .warn{color:#b45309;font-weight:600}
   .err{color:#dc2626}
   .sec-box{margin-top:14px;border:1px solid #e5e7eb;border-radius:10px;overflow:hidden;background:#fff}
-  .sec-head{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:9px 14px;background:#f8fafc;border-bottom:1px solid #e5e7eb;font-size:12.5px;color:#334155}
-  .sec-head-left{display:flex;align-items:center;gap:7px;font-weight:600}
+  .sec-head{display:flex;align-items:center;justify-content:space-between;padding:9px 14px;background:#f8fafc;border-bottom:1px solid #e5e7eb;font-size:12.5px;color:#334155}
+  .sec-head-left{display:flex;align-items:center;font-weight:600}
+  .sec-head-left > * + *{margin-left:7px}
   .sec-dot{width:8px;height:8px;border-radius:50%;display:inline-block;background:#0a84ff;flex-shrink:0}
   .sec-meta{font-weight:500;color:#64748b}
   .sec-list{max-height:360px;overflow-y:auto}
   .done-box{display:none;margin-top:12px;border:1px solid #d1fae5;border-radius:10px;overflow:hidden;background:#fff}
   .done-box.show{display:block}
-  .done-head{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:8px 14px;background:#ecfdf5;font-size:12.5px;color:#065f46;user-select:none}
-  .done-toggle{display:inline-flex;align-items:center;gap:7px;border:0;background:transparent;padding:2px 0;font:inherit;font-weight:600;color:#065f46;cursor:pointer}
+  .done-head{display:flex;align-items:center;justify-content:space-between;padding:8px 14px;background:#ecfdf5;font-size:12.5px;color:#065f46;user-select:none}
+  .done-toggle{display:inline-flex;align-items:center;border:0;background:transparent;padding:2px 0;font:inherit;font-weight:600;color:#065f46;cursor:pointer;-webkit-tap-highlight-color:transparent}
+  .done-toggle > * + *{margin-left:7px}
   .done-toggle:hover{color:#047857}
   .done-arrow{display:inline-block;width:12px;text-align:center;font-size:11px;transition:transform .15s}
   .done-box.open .done-arrow{transform:rotate(90deg)}
   .done-box.open .done-head{border-bottom:1px solid #d1fae5}
   .done-meta{font-weight:500;color:#047857}
-  .done-actions{display:inline-flex;align-items:center;gap:8px;flex-wrap:wrap}
+  .done-actions{display:inline-flex;align-items:center;flex-wrap:wrap;margin:0 -8px -6px 10px}
+  .done-actions > button{margin:0 8px 6px 0}
   .done-delete{border:1px solid #fecaca;background:#fff;color:#dc2626;border-radius:6px;padding:3px 10px;font-size:11.5px;font-weight:500;cursor:pointer;line-height:1.45;transition:background-color .15s,border-color .15s,color .15s}
   .done-delete:hover:not(:disabled){background:#fee2e2;border-color:#f87171;color:#b91c1c}
   .done-delete:disabled{opacity:.45;cursor:not-allowed}
@@ -1942,14 +1949,15 @@ private final class HTTPConnectionHandler {
   .done-reset:disabled{opacity:.45;cursor:not-allowed}
   .done-list{display:none;max-height:240px;overflow-y:auto}
   .done-box.open .done-list{display:block}
-  .row{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:10px 14px;border-bottom:1px solid #f0f2f5;font-size:13px}
+  .row{display:flex;align-items:center;justify-content:space-between;padding:10px 14px;border-bottom:1px solid #f0f2f5;font-size:13px}
+  .row > * + *{margin-left:10px}
   .row:last-child{border-bottom:0}
   .row.is-done{background:#fcfdfc}
-  .row-name{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;flex:1;font-weight:500}
+  .row-name{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;flex:1;min-width:0;font-weight:500}
   .row.is-done .row-name{color:#6b7280;font-weight:400}
-  .done-tag{background:#dcfce7;color:#15803d;padding:2px 7px;border-radius:999px;font-size:11px;font-weight:600;white-space:nowrap}
-  .row-size{color:#6b7280;font-size:12px;white-space:nowrap}
-  .dl-link{background:#eef6ff;color:#0a84ff;padding:5px 11px;border-radius:7px;font-size:12px;font-weight:600;text-decoration:none;white-space:nowrap}
+  .done-tag{flex-shrink:0;background:#dcfce7;color:#15803d;padding:2px 7px;border-radius:999px;font-size:11px;font-weight:600;white-space:nowrap}
+  .row-size{flex-shrink:0;color:#6b7280;font-size:12px;white-space:nowrap}
+  .dl-link{flex-shrink:0;background:#eef6ff;color:#0a84ff;padding:5px 11px;border-radius:7px;font-size:12px;font-weight:600;text-decoration:none;white-space:nowrap;-webkit-tap-highlight-color:transparent}
   .dl-link:hover{background:#dbeafe}
   .dl-link.redl{background:#f3f4f6;color:#4b5563}
   .dl-link.redl:hover{background:#e5e7eb;color:#111827}
@@ -1960,10 +1968,46 @@ private final class HTTPConnectionHandler {
   details.adv summary:hover{color:#1f2937}
   .adv-body{margin-top:10px;background:#f8fafc;border:1px solid #e2e8f0;border-radius:10px;padding:14px 16px;line-height:1.65}
   .adv-intro{margin:0 0 10px;color:#475569}
-  .adv-steps{margin:0;padding-left:18px;display:flex;flex-direction:column;gap:10px}
-  .code-line{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-top:5px}
+  .adv-steps{margin:0;padding-left:18px;display:flex;flex-direction:column}
+  .adv-steps > li + li{margin-top:10px}
+  .code-line{display:flex;align-items:center;flex-wrap:wrap;margin:5px -8px -6px 0}
+  .code-line > *{margin:0 8px 6px 0}
   code.inline{background:#fff;border:1px solid #cbd5e1;color:#0f172a;padding:4px 8px;border-radius:6px;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:12px;word-break:break-all}
-  .copy-group{display:inline-flex;align-items:center;gap:6px;flex-wrap:wrap}
+  .copy-group{display:inline-flex;align-items:center;flex-wrap:wrap;margin:5px -6px -6px 0}
+  .copy-group > *{margin:0 6px 6px 0}
+  /* 手机端自适应排版（≤640px 生效，完全不影响桌面浏览器） */
+  @media (max-width:640px){
+    body{padding:14px 12px 24px}
+    .header{margin-bottom:12px}
+    h1{font-size:19px;line-height:1.3}
+    .sub{font-size:12.5px}
+    .banner{padding:10px 12px;font-size:12.5px;margin-bottom:12px}
+    .banner.mode-stopped,.banner.mode-error{padding:10px 12px;font-size:12.5px}
+    .banner-msg{min-width:0;flex-basis:100%}
+    .banner-btn{margin-left:0;margin-top:8px}
+    .tabs{margin-bottom:12px;padding:3px}
+    .tab{padding:8px 6px;font-size:13.5px;line-height:1.3;text-align:center}
+    .tab + .tab{margin-left:4px}
+    .tab-sub{display:block;font-size:11px;font-weight:500;opacity:.78;margin-top:2px}
+    .card{padding:16px 14px;border-radius:14px}
+    p.desc{font-size:13px;line-height:1.6;margin-bottom:14px}
+    .btns{margin:0 -8px 4px 0}
+    .btns > .btn{margin:0 8px 8px 0;padding:0 10px;font-size:13px;min-height:42px;flex:1 1 calc(50% - 8px)}
+    #btnZipAll,#btnCancelDownload{flex:1 1 calc(100% - 8px)}
+    .dl-hint{font-size:12px;padding-left:2px;margin-bottom:12px}
+    .status{padding:10px 12px;font-size:12.5px}
+    .sec-head{padding:8px 12px}
+    .done-head{flex-wrap:wrap;padding:8px 12px}
+    .done-actions{display:flex;flex-wrap:nowrap;width:100%;margin:8px 0 0 0}
+    .done-actions > button{margin:0;flex:1 1 0;text-align:center;padding:5px 8px}
+    .done-actions > button + button{margin-left:8px}
+    .row{padding:10px 12px;font-size:12.5px}
+    .row > * + *{margin-left:8px}
+    .row-size{font-size:11.5px}
+    .dl-link{padding:5px 10px;font-size:12px}
+    .empty{padding:20px 12px;font-size:12.5px}
+    .adv-body{padding:12px}
+  }
 </style>
 </head>
 <body>
@@ -1979,8 +2023,8 @@ private final class HTTPConnectionHandler {
   </div>
 
   <div class="tabs">
-    <button class="tab active" id="tabUpload">上传到手机（电脑 → 手机）</button>
-    <button class="tab" id="tabDownload">导出到电脑（手机 → 电脑）<span id="badgeCount"></span></button>
+    <button class="tab active" id="tabUpload">上传到手机<span class="tab-sub">（电脑 → 手机）</span></button>
+    <button class="tab" id="tabDownload">导出到电脑<span class="tab-sub">（手机 → 电脑）<span id="badgeCount"></span></span></button>
   </div>
 
   <div class="card" id="mainCard">
