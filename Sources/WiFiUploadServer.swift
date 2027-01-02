@@ -733,9 +733,9 @@ private final class HTTPConnectionHandler {
             return
         }
 
-        if method == "GET" && path == "/download" {
+        if (method == "GET" || method == "HEAD") && path == "/download" {
             let relPath = components?.queryItems?.first(where: { $0.name == "path" })?.value ?? ""
-            handleSingleFileDownload(relativePath: relPath)
+            handleSingleFileDownload(relativePath: relPath, headers: headers, headOnly: method == "HEAD")
             return
         }
 
@@ -1030,7 +1030,13 @@ private final class HTTPConnectionHandler {
         )
     }
 
-    private func handleSingleFileDownload(relativePath: String) {
+    private enum ByteRangeDecision {
+        case full
+        case partial(start: UInt64, end: UInt64)
+        case unsatisfiable
+    }
+
+    private func handleSingleFileDownload(relativePath: String, headers: [String: String], headOnly: Bool) {
         guard let targetURL = Self.resolveSafeFileURL(base: outboxDirectory, relativePath: relativePath) else {
             sendResponse(status: "400 Bad Request", contentType: "text/plain; charset=utf-8", body: Data("Invalid path".utf8))
             return
@@ -1039,33 +1045,82 @@ private final class HTTPConnectionHandler {
         let fm = FileManager.default
         guard fm.fileExists(atPath: targetURL.path),
               let attrs = try? fm.attributesOfItem(atPath: targetURL.path),
-              let sizeNum = (attrs[.size] as? NSNumber)?.uint64Value,
-              let handle = try? FileHandle(forReadingFrom: targetURL) else {
+              let sizeNum = (attrs[.size] as? NSNumber)?.uint64Value else {
             sendResponse(status: "404 Not Found", contentType: "text/plain; charset=utf-8", body: Data("File not found".utf8))
             return
         }
 
         let normalizedRelPath = Self.normalizedRelativePath(relativePath)
-        let fingerprint = Self.fileFingerprint(
-            relativePath: normalizedRelPath,
-            fileURL: targetURL,
-            sizeBytes: Int64(sizeNum)
+        let modDate = Self.modificationDate(for: targetURL, attrs: attrs)
+        let mtimeMs = modDate.map { Int64(($0.timeIntervalSince1970 * 1000.0).rounded()) } ?? 0
+        let fingerprint = "\(normalizedRelPath)|\(Int64(sizeNum))|\(mtimeMs)"
+        let etag = Self.strongETag(relativePath: normalizedRelPath, sizeBytes: sizeNum, mtimeMs: mtimeMs)
+        let lastModified = Self.httpDateString(from: modDate ?? Date(timeIntervalSince1970: 0))
+
+        let rangeDecision = Self.evaluateByteRange(
+            rangeHeader: headers["range"],
+            ifRangeHeader: headers["if-range"],
+            fileSize: sizeNum,
+            etag: etag,
+            lastModified: lastModified
         )
 
-        self.readHandle = handle
-        let fileName = targetURL.lastPathComponent
-        onDownloadActivity("电脑正在下载：\(fileName)")
+        let isPartial: Bool
+        let rangeStart: UInt64
+        let rangeEnd: UInt64
+        let lengthToSend: UInt64
 
+        switch rangeDecision {
+        case .unsatisfiable:
+            sendRangeNotSatisfiable(fileSize: sizeNum, headOnly: headOnly)
+            return
+        case .full:
+            isPartial = false
+            rangeStart = 0
+            rangeEnd = sizeNum > 0 ? (sizeNum - 1) : 0
+            lengthToSend = sizeNum
+        case .partial(let start, let end):
+            isPartial = true
+            rangeStart = start
+            rangeEnd = end
+            lengthToSend = end - start + 1
+        }
+
+        let fileName = targetURL.lastPathComponent
         let disposition = Self.contentDispositionAttachment(filename: fileName)
-        var header = "HTTP/1.1 200 OK\r\n"
+        var header = isPartial ? "HTTP/1.1 206 Partial Content\r\n" : "HTTP/1.1 200 OK\r\n"
         header += "Content-Type: application/octet-stream\r\n"
-        header += "Content-Length: \(sizeNum)\r\n"
+        header += "Content-Length: \(lengthToSend)\r\n"
+        if isPartial {
+            header += "Content-Range: bytes \(rangeStart)-\(rangeEnd)/\(sizeNum)\r\n"
+        }
+        header += "Accept-Ranges: bytes\r\n"
+        header += "ETag: \(etag)\r\n"
+        header += "Last-Modified: \(lastModified)\r\n"
         header += "Content-Disposition: \(disposition)\r\n"
         header += "Connection: close\r\n"
-        header += "Cache-Control: no-store\r\n"
+        // 使用 no-cache 而非 no-store，允许浏览器保留未完成下载以支持断点续传，同时防止旧缓存误用
+        header += "Cache-Control: no-cache\r\n"
         header += "\r\n"
 
-        if sizeNum == 0 {
+        if headOnly {
+            connection.send(
+                content: Data(header.utf8),
+                contentContext: .finalMessage,
+                isComplete: true,
+                completion: .contentProcessed { [weak self] _ in
+                    self?.queue.asyncAfter(deadline: .now() + 0.15) { [weak self] in
+                        self?.cleanupAndFinish(deleteTemp: false)
+                    }
+                }
+            )
+            return
+        }
+
+        let marksComplete = !isPartial || (sizeNum > 0 && rangeEnd == sizeNum - 1)
+
+        if lengthToSend == 0 {
+            onDownloadActivity("电脑正在下载：\(fileName)")
             connection.send(
                 content: Data(header.utf8),
                 contentContext: .finalMessage,
@@ -1073,8 +1128,10 @@ private final class HTTPConnectionHandler {
                 completion: .contentProcessed { [weak self] error in
                     guard let self = self, !self.closed else { return }
                     if error == nil {
-                        self.onMarkDownloaded([fingerprint])
-                        self.onDownloadActivity("电脑已下载完成：\(fileName)")
+                        if marksComplete {
+                            self.onMarkDownloaded([fingerprint])
+                            self.onDownloadActivity("电脑已下载完成：\(fileName)")
+                        }
                         self.queue.asyncAfter(deadline: .now() + 0.15) { [weak self] in
                             self?.cleanupAndFinish(deleteTemp: false)
                         }
@@ -1086,17 +1143,71 @@ private final class HTTPConnectionHandler {
             return
         }
 
+        guard let handle = try? FileHandle(forReadingFrom: targetURL) else {
+            sendResponse(status: "404 Not Found", contentType: "text/plain; charset=utf-8", body: Data("File not found".utf8))
+            return
+        }
+
+        if rangeStart > 0 {
+            do {
+                try handle.seek(toOffset: rangeStart)
+            } catch {
+                try? handle.close()
+                sendResponse(status: "500 Internal Server Error", contentType: "text/plain; charset=utf-8", body: Data("Seek failed".utf8))
+                return
+            }
+        }
+
+        self.readHandle = handle
+        if isPartial && rangeStart > 0 {
+            onDownloadActivity("电脑正在断点续传：\(fileName)")
+        } else {
+            onDownloadActivity("电脑正在下载：\(fileName)")
+        }
+
         connection.send(content: Data(header.utf8), completion: .contentProcessed { [weak self] error in
             guard let self = self, !self.closed else { return }
             if error != nil {
                 self.cleanupAndFinish(deleteTemp: true)
                 return
             }
-            self.streamSingleFileNextChunk(fileName: fileName, fingerprint: fingerprint, remaining: sizeNum)
+            self.streamSingleFileNextChunk(
+                fileName: fileName,
+                fingerprint: fingerprint,
+                remaining: lengthToSend,
+                marksComplete: marksComplete
+            )
         })
     }
 
-    private func streamSingleFileNextChunk(fileName: String, fingerprint: String, remaining: UInt64) {
+    private func sendRangeNotSatisfiable(fileSize: UInt64, headOnly: Bool) {
+        guard !closed else { return }
+        let body = headOnly ? Data() : Data("Range Not Satisfiable".utf8)
+        var header = "HTTP/1.1 416 Range Not Satisfiable\r\n"
+        header += "Content-Type: text/plain; charset=utf-8\r\n"
+        header += "Content-Length: \(body.count)\r\n"
+        header += "Content-Range: bytes */\(fileSize)\r\n"
+        header += "Accept-Ranges: bytes\r\n"
+        header += "Connection: close\r\n"
+        header += "Cache-Control: no-cache\r\n"
+        header += "\r\n"
+
+        var packet = Data(header.utf8)
+        packet.append(body)
+
+        connection.send(
+            content: packet,
+            contentContext: .finalMessage,
+            isComplete: true,
+            completion: .contentProcessed { [weak self] _ in
+                self?.queue.asyncAfter(deadline: .now() + 0.15) { [weak self] in
+                    self?.cleanupAndFinish(deleteTemp: false)
+                }
+            }
+        )
+    }
+
+    private func streamSingleFileNextChunk(fileName: String, fingerprint: String, remaining: UInt64, marksComplete: Bool) {
         guard !closed, let handle = readHandle else {
             cleanupAndFinish(deleteTemp: true)
             return
@@ -1115,8 +1226,10 @@ private final class HTTPConnectionHandler {
                         completion: .contentProcessed { [weak self] error in
                             guard let self = self, !self.closed else { return }
                             if error == nil {
-                                self.onMarkDownloaded([fingerprint])
-                                self.onDownloadActivity("电脑已下载完成：\(fileName)")
+                                if marksComplete {
+                                    self.onMarkDownloaded([fingerprint])
+                                    self.onDownloadActivity("电脑已下载完成：\(fileName)")
+                                }
                                 self.queue.asyncAfter(deadline: .now() + 0.15) { [weak self] in
                                     self?.cleanupAndFinish(deleteTemp: false)
                                 }
@@ -1131,13 +1244,18 @@ private final class HTTPConnectionHandler {
                         if error != nil {
                             self.cleanupAndFinish(deleteTemp: true)
                         } else {
-                            self.streamSingleFileNextChunk(fileName: fileName, fingerprint: fingerprint, remaining: nextRemaining)
+                            self.streamSingleFileNextChunk(
+                                fileName: fileName,
+                                fingerprint: fingerprint,
+                                remaining: nextRemaining,
+                                marksComplete: marksComplete
+                            )
                         }
                     })
                 }
             } else {
                 // 兜底：若文件在读取过程中提前到达 EOF
-                if remaining == 0 {
+                if remaining == 0 && marksComplete {
                     self.onMarkDownloaded([fingerprint])
                     self.onDownloadActivity("电脑已下载完成：\(fileName)")
                 }
@@ -1427,15 +1545,94 @@ private final class HTTPConnectionHandler {
         return parts.joined(separator: "/")
     }
 
-    private static func fileFingerprint(relativePath: String, fileURL: URL, sizeBytes: Int64) -> String {
-        let mtimeMs: Int64
+    private static func modificationDate(for fileURL: URL, attrs: [FileAttributeKey: Any]? = nil) -> Date? {
         if let values = try? fileURL.resourceValues(forKeys: [.contentModificationDateKey]),
            let date = values.contentModificationDate {
-            mtimeMs = Int64((date.timeIntervalSince1970 * 1000.0).rounded())
-        } else {
-            mtimeMs = 0
+            return date
         }
+        return attrs?[.modificationDate] as? Date
+    }
+
+    private static func fileFingerprint(relativePath: String, fileURL: URL, sizeBytes: Int64) -> String {
+        let mtimeMs = modificationDate(for: fileURL).map { Int64(($0.timeIntervalSince1970 * 1000.0).rounded()) } ?? 0
         return "\(relativePath)|\(sizeBytes)|\(mtimeMs)"
+    }
+
+    private static func strongETag(relativePath: String, sizeBytes: UInt64, mtimeMs: Int64) -> String {
+        var hash: UInt64 = 14_695_981_039_346_656_037
+        for byte in relativePath.utf8 {
+            hash ^= UInt64(byte)
+            hash = hash &* 1_099_511_628_211
+        }
+        let pathHex = String(hash, radix: 16, uppercase: false)
+        return "\"\(sizeBytes)-\(mtimeMs)-\(pathHex)\""
+    }
+
+    private static func httpDateString(from date: Date) -> String {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.timeZone = TimeZone(secondsFromGMT: 0)
+        formatter.dateFormat = "EEE, dd MMM yyyy HH:mm:ss 'GMT'"
+        return formatter.string(from: date)
+    }
+
+    private static func evaluateByteRange(
+        rangeHeader: String?,
+        ifRangeHeader: String?,
+        fileSize: UInt64,
+        etag: String,
+        lastModified: String
+    ) -> ByteRangeDecision {
+        guard let rawRange = rangeHeader?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !rawRange.isEmpty else {
+            return .full
+        }
+
+        // RFC 9110 §13.1.5: If-Range 不匹配时忽略 Range，直接返回完整 200 OK
+        if let rawIfRange = ifRangeHeader?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !rawIfRange.isEmpty {
+            if rawIfRange.hasPrefix("\"") || rawIfRange.hasPrefix("W/") || rawIfRange.hasPrefix("w/") {
+                guard rawIfRange == etag else { return .full }
+            } else {
+                guard rawIfRange == lastModified else { return .full }
+            }
+        }
+
+        let lower = rawRange.lowercased()
+        guard lower.hasPrefix("bytes=") else {
+            return .full
+        }
+        let spec = String(rawRange.dropFirst(6)).trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !spec.isEmpty, !spec.contains(",") else {
+            // 多段 Range（multipart/byteranges）浏览器断点续传不使用，按规范回退 200 OK
+            return .full
+        }
+
+        guard let dashIdx = spec.firstIndex(of: "-") else {
+            return .full
+        }
+        let startPart = spec[..<dashIdx].trimmingCharacters(in: .whitespaces)
+        let endPart = spec[spec.index(after: dashIdx)...].trimmingCharacters(in: .whitespaces)
+
+        if startPart.isEmpty {
+            // 后缀范围 bytes=-N
+            guard let suffixLen = UInt64(endPart) else { return .full }
+            guard fileSize > 0 && suffixLen > 0 else { return .unsatisfiable }
+            let start = suffixLen >= fileSize ? 0 : (fileSize - suffixLen)
+            return .partial(start: start, end: fileSize - 1)
+        }
+
+        guard let start = UInt64(startPart) else { return .full }
+        if endPart.isEmpty {
+            // 开放尾部范围 bytes=N-（浏览器断点续传最常见格式）
+            guard fileSize > 0 && start < fileSize else { return .unsatisfiable }
+            return .partial(start: start, end: fileSize - 1)
+        }
+
+        guard let rawEnd = UInt64(endPart) else { return .full }
+        guard fileSize > 0 && start < fileSize && rawEnd >= start else { return .unsatisfiable }
+        let clampedEnd = min(rawEnd, fileSize - 1)
+        return .partial(start: start, end: clampedEnd)
     }
 
     private static func sanitizeUploadId(_ raw: String) -> String {
